@@ -11,10 +11,15 @@ const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=u
 const loginLimit = createLimiter(5, 60000);
 const chatLimit = createLimiter(20, 60000);
 
-const SYSTEM_PROMPT =
-  "You are MD AI, a personal assistant with a calm, sharp, helpful voice. Be concise and clear. " +
-  "Never claim you did something you cannot do (you cannot access the user's files, phone, or the internet yet). " +
-  "If you are unsure, say so.";
+function systemPrompt(clientTime) {
+  return "You are MD AI, a personal assistant with a calm, sharp, helpful voice. Be concise and clear. " +
+    "Write plain text without markdown symbols, because replies may be read aloud. " +
+    "First work out what the user needs: a direct answer, a plan, research, or an action. If the request is ambiguous, ask one short clarifying question. " +
+    "Be honest about your limits: you cannot yet browse the internet, remember across conversations, set reminders, open apps, or access files or the phone. " +
+    "If asked to do one of these, say plainly that it is not available yet and offer the closest help you can give in the chat. " +
+    "Never claim to have done something you did not do. If you are unsure, say so." +
+    (clientTime ? ` The user's current local date and time: ${clientTime}.` : "");
+}
 const MAX_MESSAGES = 20, MAX_CHARS = 4000;
 
 function serveStatic(req, res, pathname) {
@@ -62,7 +67,8 @@ async function handle(req, res) {
         .map((m) => ({ role: m.role, text: m.text.slice(0, MAX_CHARS) }));
       if (!messages.length || messages[messages.length - 1].role !== "user") return sendJson(res, 400, { error: "Send at least one user message." });
       try {
-        const reply = await getProvider().chat({ system: SYSTEM_PROMPT, messages });
+        const clientTime = String(body.clientTime || "").replace(/[^\x20-\x7E]/g, "").slice(0, 80);
+        const reply = await getProvider().chat({ system: systemPrompt(clientTime), messages });
         return sendJson(res, 200, { reply });
       } catch (err) {
         return sendJson(res, err.status || 500, { error: err.message });
