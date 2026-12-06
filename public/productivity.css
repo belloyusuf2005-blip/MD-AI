@@ -1,0 +1,17 @@
+/* Tasks and notes screen, plus a tighter header so five items fit on a phone */
+header{gap:8px;padding:16px 12px 0}
+header h1{flex:none}
+.chip{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;padding:3px 8px}
+.iconbtn{flex:none}
+#taskBtn + #gear{margin-left:0}
+.tabs{display:flex;gap:8px}
+.tabs button{flex:1;background:var(--panel);border:1px solid var(--line);min-height:40px}
+.tabs button.on{background:linear-gradient(135deg,var(--violet),var(--blue));border-color:transparent}
+.row2{display:flex;gap:8px}
+.row2 > *{flex:1;min-width:0}
+.pill{display:inline-block;font-size:12px;border:1px solid var(--line);border-radius:999px;padding:1px 8px;margin:0 6px 6px 0;color:var(--dim)}
+.pill.high{color:#ffc2d4;border-color:#7a2a47}
+.pill.late{color:#ffd9a8;border-color:#8a5a1f}
+.done-text{text-decoration:line-through;color:var(--dim)}
+.item-title{font-weight:500;margin:0 0 4px}
+input[type=date]{color-scheme:dark}
