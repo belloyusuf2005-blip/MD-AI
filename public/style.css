@@ -18,7 +18,6 @@ h1{margin:0;font:600 20px var(--display);letter-spacing:.14em}
 .chip{font-size:13px;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:3px 10px}
 .chip.ok{color:#b9f3d0;border-color:#2c6a4a}
 .chip.bad{color:#ffc2d4;border-color:#7a2a47}
-.ghost{margin-left:auto;background:none;color:var(--dim);border:1px solid var(--line);padding:6px 12px;font:500 14px var(--body)}
 
 .stage{display:grid;place-items:center;padding:26px 0 8px}
 .orb{
@@ -50,7 +49,6 @@ textarea,input{background:var(--panel);color:var(--text);border:1px solid var(--
 textarea{flex:1;resize:none;max-height:140px}
 textarea::placeholder{color:var(--dim)}
 button{background:linear-gradient(135deg,var(--violet),var(--blue));color:#fff;border:0;border-radius:14px;padding:0 20px;font:600 15px var(--display);cursor:pointer;min-height:44px}
-button.ghost{border-radius:10px;min-height:0}
 button:disabled{opacity:.45;cursor:not-allowed}
 textarea:focus-visible,input:focus-visible,button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 
@@ -59,3 +57,21 @@ textarea:focus-visible,input:focus-visible,button:focus-visible{outline:2px soli
 .login label{color:var(--dim);font-size:14px}
 .err-text{color:#ffc2d4;min-height:1.5em;margin:0;font-size:14px}
 @media (prefers-reduced-motion:reduce){.orb{animation:none!important}}
+
+/* Voice, settings and extra orb state */
+.orb{cursor:pointer}
+.orb[data-state="listening"]{animation:listen 1.3s ease-in-out infinite;box-shadow:0 0 40px rgba(59,130,255,.85),0 0 130px rgba(59,130,255,.5),inset 0 0 26px rgba(255,255,255,.3)}
+@keyframes listen{0%,100%{transform:scale(1.02);filter:brightness(1.05)}50%{transform:scale(1.11);filter:brightness(1.4)}}
+.iconbtn{margin-left:auto;background:none;border:1px solid var(--line);color:var(--dim);border-radius:12px;width:40px;height:40px;min-height:0;padding:0;display:grid;place-items:center}
+.mic{width:48px;padding:0;display:grid;place-items:center;background:var(--panel);border:1px solid var(--line);color:var(--text)}
+.mic.on{background:linear-gradient(135deg,var(--violet),var(--blue));border-color:transparent}
+.sheet{position:fixed;inset:0;z-index:5;background:rgba(7,4,15,.72);display:flex;align-items:flex-end}
+.card{width:100%;max-width:520px;margin:0 auto;background:var(--night);border:1px solid var(--line);border-radius:20px 20px 0 0;padding:20px 18px calc(20px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:10px;max-height:90%;overflow-y:auto}
+.card h2{margin:0 0 4px;font:600 18px var(--display);letter-spacing:.08em}
+.card label{color:var(--dim);font-size:14px}
+.card .row{display:flex;align-items:center;gap:10px;color:var(--text);font-size:16px}
+.card .row input{width:auto;padding:0;margin:0;accent-color:var(--violet);width:20px;height:20px}
+select{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:12px 14px;font:inherit;width:100%}
+input[type=range]{padding:0;accent-color:var(--violet)}
+button.alt{background:var(--panel);border:1px solid var(--line)}
+.note{color:var(--dim);font-size:13px;margin:0}
