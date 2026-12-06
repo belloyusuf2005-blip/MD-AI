@@ -1,1 +1,8 @@
-
+{
+  "name": "md-ai",
+  "version": "0.2.0",
+  "description": "MD AI - personal AI assistant. Phase 1: secure owner login, modular backend, command centre.",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}
