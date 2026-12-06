@@ -1,8 +1,15 @@
 {
   "name": "md-ai",
-  "version": "0.2.0",
-  "description": "MD AI - personal AI assistant. Phase 1: secure owner login, modular backend, command centre.",
+  "version": "0.3.0",
+  "description": "MD AI - personal AI assistant. Phase 2: persistent memory.",
   "main": "server.js",
-  "scripts": { "start": "node server.js" },
-  "engines": { "node": ">=18" }
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "pg": "^8.13.0"
+  }
 }
