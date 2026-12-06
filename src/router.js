@@ -5,20 +5,22 @@ const auth = require("./auth");
 const { sendJson, readJson, clientIp } = require("./http");
 const { createLimiter } = require("./ratelimit");
 const { getProvider } = require("./providers");
+const memory = require("./memory");
 
 const PUBLIC = path.join(__dirname, "..", "public");
 const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon" };
 const loginLimit = createLimiter(5, 60000);
 const chatLimit = createLimiter(20, 60000);
 
-function systemPrompt(clientTime) {
+function systemPrompt(clientTime, memoryContext) {
   return "You are MD AI, a personal assistant with a calm, sharp, helpful voice. Be concise and clear. " +
     "Write plain text without markdown symbols, because replies may be read aloud. " +
     "First work out what the user needs: a direct answer, a plan, research, or an action. If the request is ambiguous, ask one short clarifying question. " +
-    "Be honest about your limits: you cannot yet browse the internet, remember across conversations, set reminders, open apps, or access files or the phone. " +
+    "Be honest about your limits: you cannot yet browse the internet, set reminders, open apps, or access files or the phone. You can only remember what appears under saved memories below; the user saves a memory by saying \"remember that ...\" or using the Memory screen. " +
     "If asked to do one of these, say plainly that it is not available yet and offer the closest help you can give in the chat. " +
     "Never claim to have done something you did not do. If you are unsure, say so." +
-    (clientTime ? ` The user's current local date and time: ${clientTime}.` : "");
+    (clientTime ? ` The user's current local date and time: ${clientTime}.` : "") +
+    (memoryContext ? "\n\n" + memoryContext : "");
 }
 const MAX_MESSAGES = 20, MAX_CHARS = 4000;
 
@@ -31,6 +33,42 @@ function serveStatic(req, res, pathname) {
     res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "application/octet-stream", "X-Content-Type-Options": "nosniff" });
     res.end(buf);
   });
+}
+
+async function handleMemories(req, res, pathname) {
+  const store = memory.getStore();
+  if (!store) {
+    if (req.method === "GET") return sendJson(res, 200, { enabled: false, memories: [] });
+    return sendJson(res, 503, { error: "Memory is not connected yet. Add DATABASE_URL in your host's environment settings." });
+  }
+  try {
+    if (pathname === "/api/memories" && req.method === "GET") {
+      const q = new URL(req.url, "http://localhost").searchParams.get("q") || "";
+      return sendJson(res, 200, { enabled: true, memories: await store.list(q.slice(0, 100)) });
+    }
+    if (pathname === "/api/memories" && req.method === "POST") {
+      const body = await readJson(req);
+      const category = body.category === undefined ? "note" : body.category;
+      const problem = memory.validate(body.text, category);
+      if (problem) return sendJson(res, 400, { error: problem });
+      if ((await store.count()) >= memory.MAX_ITEMS) return sendJson(res, 409, { error: "Memory is full. Delete some memories first." });
+      return sendJson(res, 201, { memory: await store.add(body.text.trim(), category) });
+    }
+    const m = /^\/api\/memories\/(\d{1,15})$/.exec(pathname);
+    if (m && req.method === "PATCH") {
+      const body = await readJson(req);
+      const problem = memory.validate(body.text);
+      if (problem) return sendJson(res, 400, { error: problem });
+      const updated = await store.update(m[1], body.text.trim());
+      return updated ? sendJson(res, 200, { memory: updated }) : sendJson(res, 404, { error: "Memory not found." });
+    }
+    if (m && req.method === "DELETE") {
+      return (await store.remove(m[1])) ? sendJson(res, 200, { ok: true }) : sendJson(res, 404, { error: "Memory not found." });
+    }
+    return sendJson(res, 405, { error: "Method not allowed." });
+  } catch (err) {
+    return sendJson(res, err.status || 500, { error: err.message });
+  }
 }
 
 async function handle(req, res) {
@@ -55,8 +93,10 @@ async function handle(req, res) {
     if (route === "GET /api/status") {
       let provider = { name: config.provider, configured: false, model: "" };
       try { const p = getProvider(); provider = { name: p.name, configured: p.configured(), model: p.model() }; } catch {}
-      return sendJson(res, 200, { ok: true, provider });
+      return sendJson(res, 200, { ok: true, provider, memory: { enabled: memory.enabled() } });
     }
+
+    if (pathname === "/api/memories" || pathname.startsWith("/api/memories/")) return handleMemories(req, res, pathname);
 
     if (route === "POST /api/chat") {
       if (!chatLimit(clientIp(req))) return sendJson(res, 429, { error: "Too many requests. Wait a minute and try again." });
@@ -66,9 +106,25 @@ async function handle(req, res) {
         .slice(-MAX_MESSAGES)
         .map((m) => ({ role: m.role, text: m.text.slice(0, MAX_CHARS) }));
       if (!messages.length || messages[messages.length - 1].role !== "user") return sendJson(res, 400, { error: "Send at least one user message." });
+      const last = messages[messages.length - 1].text;
+      const toRemember = memory.parseRemember(last);
+      if (toRemember !== null) {
+        const store = memory.getStore();
+        if (!store) return sendJson(res, 503, { error: "Memory is not connected yet. Add DATABASE_URL in your host's environment settings." });
+        const problem = memory.validate(toRemember);
+        if (problem) return sendJson(res, 200, { reply: problem, saved: false });
+        try {
+          if ((await store.count()) >= memory.MAX_ITEMS) return sendJson(res, 409, { error: "Memory is full. Delete some memories first." });
+          await store.add(toRemember, "note");
+          return sendJson(res, 200, { reply: `Saved to memory: ${toRemember}`, saved: true });
+        } catch (err) { return sendJson(res, err.status || 500, { error: err.message }); }
+      }
       try {
+        let memoryContext = "";
+        const store = memory.getStore();
+        if (store) { try { memoryContext = memory.buildContext(await store.recent(40)); } catch (e) { console.error("Memory lookup failed:", e.message); } }
         const clientTime = String(body.clientTime || "").replace(/[^\x20-\x7E]/g, "").slice(0, 80);
-        const reply = await getProvider().chat({ system: systemPrompt(clientTime), messages });
+        const reply = await getProvider().chat({ system: systemPrompt(clientTime, memoryContext), messages });
         return sendJson(res, 200, { reply });
       } catch (err) {
         return sendJson(res, err.status || 500, { error: err.message });
