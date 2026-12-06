@@ -6,6 +6,7 @@ module.exports = {
   sessionSecret: env.SESSION_SECRET || "",
   provider: (env.AI_PROVIDER || "gemini").toLowerCase(),
   geminiKey: env.GEMINI_API_KEY || "",
+  databaseUrl: env.DATABASE_URL || "",
   geminiModel: env.GEMINI_MODEL || "gemini-3.5-flash-lite",
   sessionDays: 7,
   problems() {
