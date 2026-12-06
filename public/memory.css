@@ -1,0 +1,12 @@
+/* Memory screen */
+#memBtn{margin-left:auto}
+#memBtn + #gear{margin-left:0}
+.mem-list{display:flex;flex-direction:column;gap:8px;max-height:38vh;overflow-y:auto}
+.mem-item{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;overflow-wrap:anywhere}
+.mem-item p{margin:0 0 6px;white-space:pre-wrap}
+.mem-tag{display:inline-block;font-size:12px;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:1px 8px;margin-right:8px}
+.mem-actions{display:flex;gap:8px;margin-top:6px}
+button.small{min-height:36px;padding:0 12px;font-size:14px}
+button.danger{background:#6a1f2e;border:1px solid #9a3047}
+.mem-empty{color:var(--dim);margin:0}
+.mem-add{display:flex;flex-direction:column;gap:8px}
