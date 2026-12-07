@@ -7,6 +7,7 @@ const { createLimiter } = require("./ratelimit");
 const { getProvider } = require("./providers");
 const memory = require("./memory");
 const productivity = require("./productivity");
+const devices = require("./devices");
 
 const PUBLIC = path.join(__dirname, "..", "public");
 const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon" };
@@ -17,7 +18,7 @@ function systemPrompt(clientTime, memoryContext) {
   return "You are MD AI, a personal assistant with a calm, sharp, helpful voice. Be concise and clear. " +
     "Write plain text without markdown symbols, because replies may be read aloud. " +
     "First work out what the user needs: a direct answer, a plan, research, or an action. If the request is ambiguous, ask one short clarifying question. " +
-    "Be honest about your limits: you cannot yet browse the internet, set reminders, open apps, or access files or the phone. You can only remember what appears under saved memories below; the user saves a memory by saying \"remember that ...\" or using the Memory screen. " +
+    "Be honest about your limits: you cannot yet browse the internet, set reminders, or access files. Opening apps on a paired phone only happens when the user types a command like \"open YouTube\"; you cannot do it yourself, so never claim you opened anything. You can only remember what appears under saved memories below; the user saves a memory by saying \"remember that ...\" or using the Memory screen. " +
     "If asked to do one of these, say plainly that it is not available yet and offer the closest help you can give in the chat. " +
     "The user adds tasks and notes by typing \"add task: ...\" or \"note: ...\" or with the Tasks screen; you cannot create or change them yourself, so never claim you added one. " +
     "Never claim to have done something you did not do. If you are unsure, say so." +
@@ -89,6 +90,8 @@ async function handle(req, res) {
 
   if (route === "POST /api/logout") return sendJson(res, 200, { ok: true }, { "Set-Cookie": auth.logoutCookie(req) });
 
+  if (pathname.startsWith("/api/device/")) return devices.handleDevice(req, res, pathname);
+
   if (pathname.startsWith("/api/")) {
     if (!auth.isAuthenticated(req)) return sendJson(res, 401, { error: "Please log in." });
 
@@ -100,6 +103,7 @@ async function handle(req, res) {
 
     if (pathname === "/api/memories" || pathname.startsWith("/api/memories/")) return handleMemories(req, res, pathname);
     if (/^\/api\/(tasks|notes)(\/|$)/.test(pathname)) return productivity.handle(req, res, pathname);
+    if (/^\/api\/devices(\/|$)/.test(pathname)) return devices.handleOwner(req, res, pathname);
 
     if (route === "POST /api/chat") {
       if (!chatLimit(clientIp(req))) return sendJson(res, 429, { error: "Too many requests. Wait a minute and try again." });
@@ -122,7 +126,7 @@ async function handle(req, res) {
           return sendJson(res, 200, { reply: `Saved to memory: ${toRemember}`, saved: true });
         } catch (err) { return sendJson(res, err.status || 500, { error: err.message }); }
       }
-      const cmd = await productivity.chatCommand(last);
+      const cmd = await productivity.chatCommand(last) || await devices.chatCommand(last);
       if (cmd) return sendJson(res, cmd.status, cmd.body);
       try {
         let memoryContext = "";
