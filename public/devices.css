@@ -1,0 +1,13 @@
+/* Devices screen, and a compact status dot on phones so four header icons fit */
+header .iconbtn{margin-left:0}
+#memBtn{margin-left:auto}
+@media (max-width:430px){
+  .chip{font-size:0;width:12px;height:12px;min-width:12px;padding:0;border-radius:50%;background:#2c1d5c}
+  .chip.ok{background:#3ddc97;border-color:#3ddc97}
+  .chip.bad{background:#ff5d8a;border-color:#ff5d8a}
+}
+.pair-code{font:600 30px var(--display);letter-spacing:.18em;text-align:center;padding:14px 8px;border:1px dashed var(--violet);border-radius:14px;user-select:all}
+.pill.on{color:#b9f3d0;border-color:#2c6a4a}
+.pill.off{color:#ffc2d4;border-color:#7a2a47}
+.cmd-status{font-size:14px;color:var(--dim);margin:4px 0 0;min-height:1.4em}
+.btn-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
