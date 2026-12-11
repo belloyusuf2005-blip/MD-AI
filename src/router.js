@@ -8,9 +8,10 @@ const { getProvider } = require("./providers");
 const memory = require("./memory");
 const productivity = require("./productivity");
 const devices = require("./devices");
+const icons = require("./icons");
 
 const PUBLIC = path.join(__dirname, "..", "public");
-const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon" };
+const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json; charset=utf-8", ".json": "application/json; charset=utf-8", ".jpg": "image/jpeg", ".webp": "image/webp", ".woff2": "font/woff2" };
 const loginLimit = createLimiter(5, 60000);
 const chatLimit = createLimiter(20, 60000);
 
@@ -28,12 +29,20 @@ function systemPrompt(clientTime, memoryContext) {
 const MAX_MESSAGES = 20, MAX_CHARS = 4000;
 
 function serveStatic(req, res, pathname) {
+  if (pathname.startsWith("/icons/")) { // app icons are drawn in code (src/icons.js)
+    const img = icons.get(pathname.slice(7));
+    if (!img) return sendJson(res, 404, { error: "Not found." });
+    res.writeHead(200, { "Content-Type": "image/png", "X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=86400" });
+    return res.end(img);
+  }
   const rel = pathname === "/" ? "/index.html" : pathname;
   const file = path.normalize(path.join(PUBLIC, rel));
   if (!file.startsWith(PUBLIC + path.sep)) return sendJson(res, 403, { error: "Forbidden." });
   fs.readFile(file, (err, buf) => {
     if (err) return sendJson(res, 404, { error: "Not found." });
-    res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "application/octet-stream", "X-Content-Type-Options": "nosniff" });
+    const headers = { "Content-Type": MIME[path.extname(file)] || "application/octet-stream", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY" };
+    if (rel === "/sw.js" || rel === "/manifest.webmanifest" || rel === "/offline.html") headers["Cache-Control"] = "no-cache"; // updates reach installed apps quickly
+    res.writeHead(200, headers);
     res.end(buf);
   });
 }
@@ -143,7 +152,8 @@ async function handle(req, res) {
   }
 
   if (req.method !== "GET") return sendJson(res, 405, { error: "Method not allowed." });
-  return serveStatic(req, res, decodeURIComponent(pathname));
+  let decoded; try { decoded = decodeURIComponent(pathname); } catch { return sendJson(res, 400, { error: "Bad request." }); }
+  return serveStatic(req, res, decoded);
 }
 
 module.exports = { handle };
