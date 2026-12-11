@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#07040f">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <title>MD AI</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -58,6 +61,7 @@
     <label class="row" id="autoRow"><input type="checkbox" id="optAuto"> Keep listening after each reply</label>
     <button type="button" id="testVoice" class="alt">Test voice</button>
     <p class="note">Voices come from your phone's browser, so quality varies. Settings are saved on this device only.</p>
+    <button type="button" id="install-md-ai" class="alt" hidden>Install MD AI on this device</button>
     <button type="button" id="logout" class="alt">Log out</button>
     <button type="button" id="closeSheet">Close</button>
   </div>
@@ -66,5 +70,6 @@
 <script src="memory.js"></script>
 <script src="productivity.js"></script>
 <script src="devices.js"></script>
+<script src="pwa.js" defer></script>
 </body>
 </html>
