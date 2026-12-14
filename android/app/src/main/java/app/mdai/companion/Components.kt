@@ -30,6 +30,8 @@ import org.json.JSONObject
 class ConnectionService : Service() {
     @Volatile
     private var running = false
+    @Volatile
+    private var disconnectedByServer = false
     private var worker: Thread? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -55,6 +57,7 @@ class ConnectionService : Service() {
         }
         if (!running) {
             running = true
+            disconnectedByServer = false
             AppState.connected = true
             AppState.status = "Connecting..."
             AppState.log("Connecting to the server")
@@ -68,7 +71,7 @@ class ConnectionService : Service() {
     override fun onDestroy() {
         running = false
         AppState.connected = false
-        AppState.status = "Not connected"
+        if (!disconnectedByServer) AppState.status = "Not connected"
         worker?.interrupt()
         super.onDestroy()
     }
@@ -95,6 +98,7 @@ class ConnectionService : Service() {
                 pause(4000)
             } catch (e: ApiException) {
                 if (e.status == 401) {
+                    disconnectedByServer = true
                     AppState.log("The server no longer recognises this phone. Pair it again.")
                     AppState.status = "Disconnected by the server"
                     Prefs.clear(this)
@@ -330,6 +334,7 @@ class MainActivity : Activity() {
                 body.put("capabilities", JSONArray(listOf("open_app", "open_url", "notify")))
                 val res = Api.request(server, "/api/device/pair", "POST", null, body)
                 Prefs.save(this, server, res.getString("token"))
+                AppState.status = "Not connected"
                 message = "Paired. Tap Connect to start."
             } catch (e: ApiException) {
                 message = "Pairing failed: " + (e.message ?: "error")
@@ -374,7 +379,11 @@ class MainActivity : Activity() {
         connectButton.visibility = if (paired) android.view.View.VISIBLE else android.view.View.GONE
         forgetButton.visibility = if (paired) android.view.View.VISIBLE else android.view.View.GONE
         connectButton.text = if (AppState.connected) "Disconnect" else "Connect"
-        statusView.text = if (paired) AppState.status else "Not paired"
+        statusView.text = when {
+            paired -> AppState.status
+            AppState.status == "Disconnected by the server" -> AppState.status
+            else -> "Not paired"
+        }
         infoView.text = if (paired) "Paired with " + Prefs.server(this) else "Enter your server address and a pairing code to link this phone."
         logView.text = AppState.logText()
     }
