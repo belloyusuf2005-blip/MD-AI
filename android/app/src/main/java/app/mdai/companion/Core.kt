@@ -33,9 +33,13 @@ object Prefs {
         p(c).edit().putString("server", server).putString("token", token).apply()
     }
     fun clear(c: Context) {
-        p(c).edit().clear().apply()
+        p(c).edit().remove("server").remove("token").apply()
     }
     fun paired(c: Context): Boolean = server(c).isNotEmpty() && token(c).isNotEmpty()
+    fun askedNotif(c: Context): Boolean = p(c).getBoolean("asked_notif", false)
+    fun markAskedNotif(c: Context) {
+        p(c).edit().putBoolean("asked_notif", true).apply()
+    }
 }
 
 // What the screen shows: real connection status and a short event log.
@@ -207,6 +211,13 @@ object Approvals {
     fun expired(now: Long): List<Pending> {
         val out = pending.values.filter { it.deadline < now }
         for (p in out) pending.remove(p.id)
+        return out
+    }
+
+    @Synchronized
+    fun drainAll(): List<Pending> {
+        val out = pending.values.toList()
+        pending.clear()
         return out
     }
 

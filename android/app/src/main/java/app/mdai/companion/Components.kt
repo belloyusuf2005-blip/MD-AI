@@ -25,6 +25,9 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 
 // Keeps the phone checking in with the server and runs approved commands.
 class ConnectionService : Service() {
@@ -33,6 +36,7 @@ class ConnectionService : Service() {
     @Volatile
     private var disconnectedByServer = false
     private var worker: Thread? = null
+    private var expiryScheduler: ScheduledExecutorService? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -61,6 +65,14 @@ class ConnectionService : Service() {
             AppState.connected = true
             AppState.status = "Connecting..."
             AppState.log("Connecting to the server")
+            val sched = Executors.newSingleThreadScheduledExecutor()
+            expiryScheduler = sched
+            sched.scheduleWithFixedDelay({
+                try {
+                    expirePending()
+                } catch (_: Exception) {
+                }
+            }, 5, 5, TimeUnit.SECONDS)
             val t = Thread { loop() }
             worker = t
             t.start()
@@ -72,7 +84,18 @@ class ConnectionService : Service() {
         running = false
         AppState.connected = false
         if (!disconnectedByServer) AppState.status = "Not connected"
+        expiryScheduler?.shutdownNow()
+        expiryScheduler = null
         worker?.interrupt()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val stale = Approvals.drainAll()
+        for (p in stale) nm.cancel(p.notifId)
+        if (stale.isNotEmpty() && !disconnectedByServer && Prefs.paired(this)) {
+            val app = applicationContext
+            Thread {
+                for (p in stale) Reporter.report(app, p.id, Outcome(false, "Disconnected on the phone before approval"))
+            }.start()
+        }
         super.onDestroy()
     }
 
@@ -94,7 +117,6 @@ class ConnectionService : Service() {
                 AppState.status = "Connected"
                 val cmd = res.optJSONObject("command")
                 if (cmd != null) handle(cmd)
-                expirePending()
                 pause(4000)
             } catch (e: ApiException) {
                 if (e.status == 401) {
@@ -140,10 +162,14 @@ class ConnectionService : Service() {
     }
 
     private fun expirePending() {
+        val expired = Approvals.expired(System.currentTimeMillis())
+        if (expired.isEmpty()) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        for (p in Approvals.expired(System.currentTimeMillis())) {
-            nm.cancel(p.notifId)
-            Reporter.report(this, p.id, Outcome(false, "Not approved on the phone in time"))
+        for (p in expired) nm.cancel(p.notifId)
+        for (p in expired) {
+            if (Prefs.paired(this)) {
+                Reporter.report(this, p.id, Outcome(false, "Not approved on the phone in time"))
+            }
             AppState.log("Not approved in time")
         }
     }
@@ -176,6 +202,13 @@ class ApproveActivity : Activity() {
 }
 
 class MainActivity : Activity() {
+    companion object {
+        private const val ID_SERVER_FIELD = 1001
+        private const val ID_CODE_FIELD = 1002
+        private const val ID_NAME_FIELD = 1003
+        private const val REQ_POST_NOTIFICATIONS = 1
+    }
+
     private lateinit var serverField: EditText
     private lateinit var codeField: EditText
     private lateinit var nameField: EditText
@@ -252,15 +285,18 @@ class MainActivity : Activity() {
         pairBox.orientation = LinearLayout.VERTICAL
         pairBox.addView(makeLabel("Server address (the https link of your MD AI app)"))
         serverField = makeField("https://your-app.onrender.com")
+        serverField.id = ID_SERVER_FIELD
         serverField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         pairBox.addView(serverField)
         pairBox.addView(makeLabel("Pairing code (from Devices in the web app)"))
         codeField = makeField("ABCD EFGH")
+        codeField.id = ID_CODE_FIELD
         codeField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
         pairBox.addView(codeField)
         pairBox.addView(makeLabel("Name for this phone"))
         nameField = makeField("My phone")
-        nameField.setText(Build.MODEL)
+        nameField.id = ID_NAME_FIELD
+        if (savedInstanceState == null) nameField.setText(Build.MODEL)
         pairBox.addView(nameField)
         pairButton = makeButton("Pair this phone")
         pairBox.addView(pairButton)
@@ -288,7 +324,7 @@ class MainActivity : Activity() {
         scroll.addView(root)
         setContentView(scroll)
 
-        serverField.setText(Prefs.server(this))
+        if (savedInstanceState == null) serverField.setText(Prefs.server(this))
         pairButton.setOnClickListener { doPair() }
         connectButton.setOnClickListener { toggleConnect() }
         forgetButton.setOnClickListener {
@@ -355,8 +391,9 @@ class MainActivity : Activity() {
             stopService(Intent(this, ConnectionService::class.java))
             return
         }
-        if (Build.VERSION.SDK_INT >= 33 && !Notifier.canPost(this)) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        if (Build.VERSION.SDK_INT >= 33 && !Notifier.canPost(this) && !Prefs.askedNotif(this)) {
+            Prefs.markAskedNotif(this)
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
             return
         }
         startConnection()
@@ -368,8 +405,9 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_POST_NOTIFICATIONS) return
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-        if (!granted) AppState.log("Notification permission was denied. Commands that need your approval will fail while the app is in the background.")
+        if (!granted) AppState.log("Notification permission was denied. Enable notifications in Android Settings for background approvals.")
         startConnection()
     }
 
