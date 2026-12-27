@@ -5,13 +5,13 @@ function sendJson(res, status, body, headers = {}) {
   res.end(JSON.stringify(body));
 }
 
-function readJson(req) {
+function readJson(req, maxBytes = MAX_BODY) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on("data", (c) => {
       size += c.length;
-      if (size > MAX_BODY) { reject(Object.assign(new Error("Request too large."), { status: 413 })); return; }
+      if (size > maxBytes) { reject(Object.assign(new Error("Request too large."), { status: 413 })); return; }
       chunks.push(c);
     });
     req.on("end", () => {

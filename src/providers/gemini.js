@@ -10,7 +10,10 @@ async function chat({ system, messages }) {
       headers: { "Content-Type": "application/json", "x-goog-api-key": config.geminiKey },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
-        contents: messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.text }] })),
+        contents: messages.map((m) => ({
+          role: m.role === "assistant" ? "model" : "user",
+          parts: Array.isArray(m.parts) ? m.parts : [{ text: m.text }],
+        })),
       }),
     });
     data = await r.json();

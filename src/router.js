@@ -9,6 +9,7 @@ const memory = require("./memory");
 const productivity = require("./productivity");
 const devices = require("./devices");
 const research = require("./research");
+const files = require("./files");
 const icons = require("./icons");
 
 const PUBLIC = path.join(__dirname, "..", "public");
@@ -120,6 +121,7 @@ async function handle(req, res) {
     if (/^\/api\/(tasks|notes)(\/|$)/.test(pathname)) return productivity.handle(req, res, pathname);
     if (/^\/api\/devices(\/|$)/.test(pathname)) return devices.handleOwner(req, res, pathname);
     if (pathname === "/api/research") return research.handle(req, res);
+    if (pathname === "/api/files/analyze") return files.handle(req, res);
 
     if (route === "POST /api/chat") {
       if (!chatLimit(clientIp(req))) return sendJson(res, 429, { error: "Too many requests. Wait a minute and try again." });
