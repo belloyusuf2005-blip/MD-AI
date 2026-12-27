@@ -12,10 +12,10 @@
   sheet.className = "sheet"; sheet.hidden = true;
   sheet.innerHTML =
     '<div class="card" role="dialog" aria-label="Devices"><h2>Devices</h2><p class="note" id="dNote"></p>' +
-    '<button type="button" id="dPair">Pair a new phone</button>' +
+    '<div class="btn-row"><button type="button" id="dPair" class="small">Pair a new phone</button><button type="button" id="dRefresh" class="small alt">Refresh</button></div>' +
     '<div id="dCode" hidden><div class="pair-code" id="dCodeText"></div><p class="note" id="dCodeNote"></p></div>' +
     '<div class="mem-list" id="dList"></div>' +
-    '<p class="note">Status comes from the phone checking in with the server. A phone only appears online while the MD AI app is open and connected.</p>' +
+    '<p class="note">Status comes from the phone checking in with the server. A phone stays online while MD AI is connected (even in the background with its status notification).</p>' +
     '<button type="button" id="dClose" class="alt">Close</button></div>';
   document.body.appendChild(sheet);
   const $ = (id) => document.getElementById(id);
@@ -32,13 +32,35 @@
   function button(label, cls, fn) { const b = el("button", "small " + cls, label); b.type = "button"; b.onclick = fn; return b; }
 
   const statusText = new Map(); // device id -> last command status line
+  const historyCache = new Map(); // device id -> recent commands array
+  const openHistory = new Set(); // device ids with history expanded
   let timer = null, codeTimer = null;
+
+  function summarizeCmd(c) {
+    const p = c.payload || {};
+    if (c.type === "open_app") return "Open " + (p.app || "app");
+    if (c.type === "open_url") return "Open link";
+    if (c.type === "navigate") return "Navigate " + String(p.target || "").replace(/_/g, " ");
+    if (c.type === "spotify") return p.action === "search" ? `Spotify: "${p.query || ""}"` : `Spotify ${p.action || ""}`;
+    if (c.type === "whatsapp") return (p.autoSend ? "WhatsApp send" : "WhatsApp draft") + (p.phone ? ` (${p.phone})` : "");
+    if (c.type === "notify") return "Notify: " + (p.title || "");
+    return c.type;
+  }
+
+  async function loadHistory(devId) {
+    try {
+      const { commands } = await call(`/api/devices/${devId}/commands`, "GET");
+      historyCache.set(devId, commands || []);
+      render();
+    } catch (e) { statusText.set(devId, e.message); render(); }
+  }
 
   async function watch(devId, cmdId) {
     for (let i = 0; i < 20; i++) {
       await new Promise((r) => setTimeout(r, 1000));
       try {
         const { commands } = await call(`/api/devices/${devId}/commands`, "GET");
+        historyCache.set(devId, commands || []);
         const c = commands.find((x) => x.id === cmdId); if (!c) continue;
         const label = { pending: "Waiting for the phone to pick it up...", delivered: "Phone received it, waiting for confirmation...", succeeded: "Done. The phone confirmed it worked.", failed: "The phone reported a problem: " + (c.result || "no details"), expired: "Expired. The phone never answered.", cancelled: "Cancelled." }[c.status] || c.status;
         statusText.set(devId, label); render();
@@ -74,6 +96,25 @@
     });
     row.append(del); box.append(row);
     const st = statusText.get(d.id); if (st) box.append(el("p", "cmd-status", st));
+    const histToggle = button(openHistory.has(d.id) ? "Hide history" : "Recent commands", "alt", () => {
+      if (openHistory.has(d.id)) { openHistory.delete(d.id); render(); }
+      else { openHistory.add(d.id); loadHistory(d.id); }
+    });
+    row.append(histToggle);
+    if (openHistory.has(d.id)) {
+      const hist = el("div", "cmd-history");
+      const items = historyCache.get(d.id);
+      if (!items) hist.append(el("p", "note", "Loading..."));
+      else if (!items.length) hist.append(el("p", "note", "No commands sent yet."));
+      else items.forEach((c) => {
+        const line = el("div", "cmd-hist-row");
+        line.append(el("span", "pill st-" + c.status, c.status));
+        const desc = el("span", "cmd-hist-text", summarizeCmd(c) + (c.result ? " — " + c.result : ""));
+        line.append(desc);
+        hist.append(line);
+      });
+      box.append(hist);
+    }
     return box;
   }
   function render() {
@@ -99,6 +140,7 @@
       tick(); codeTimer = setInterval(tick, 1000);
     } catch (e) { say(e.message); }
   });
-  btn.addEventListener("click", () => { sheet.hidden = false; say(""); load(); clearInterval(timer); timer = setInterval(load, 5000); });
+  $("dRefresh").addEventListener("click", () => { load(); openHistory.forEach((id) => loadHistory(id)); });
+  btn.addEventListener("click", () => { sheet.hidden = false; say(""); load(); clearInterval(timer); timer = setInterval(() => { load(); openHistory.forEach((id) => loadHistory(id)); }, 5000); });
   $("dClose").addEventListener("click", () => { sheet.hidden = true; clearInterval(timer); clearInterval(codeTimer); $("dCode").hidden = true; });
 })();

@@ -50,6 +50,7 @@ object AppState {
     @Volatile var foreground = false
     @Volatile var connected = false
     @Volatile var status = "Not connected"
+    @Volatile var lastCheckIn = ""
     private val lines = ArrayList<String>()
 
     @Synchronized
@@ -296,6 +297,9 @@ object Approvals {
         for (p in out) pending.remove(p.id)
         return out
     }
+
+    @Synchronized
+    fun count(): Int = pending.size
 
     @Synchronized
     fun drainAll(): List<Pending> {

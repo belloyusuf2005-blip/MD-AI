@@ -229,6 +229,7 @@ class ConnectionService : Service() {
                 if (failures > 0 || AppState.status != "Connected") AppState.log("Connected")
                 failures = 0
                 AppState.status = "Connected"
+                AppState.lastCheckIn = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
                 if (!capsSynced) capsSynced = syncCapabilities()
                 val cmd = res.optJSONObject("command")
                 if (cmd != null) handle(cmd)
@@ -626,7 +627,12 @@ class MainActivity : Activity() {
             AppState.status == "Disconnected by the server" -> AppState.status
             else -> "Not paired"
         }
-        infoView.text = if (paired) "Paired with " + Prefs.server(this) else "Enter your server address and a pairing code to link this phone."
+        infoView.text = if (paired) {
+            val check = if (AppState.lastCheckIn.isNotEmpty() && AppState.connected) " • last check-in ${AppState.lastCheckIn}" else ""
+            val wait = Approvals.count()
+            val pendingTxt = if (wait > 0) " • $wait awaiting approval" else ""
+            "Paired with " + Prefs.server(this) + check + pendingTxt
+        } else "Enter your server address and a pairing code to link this phone."
         val a11yActive = MdaiAccessibilityService.instance != null
         val a11ySetting = MdaiAccessibilityService.isEnabledInSettings(this)
         accessibilityStatusView.text = when {

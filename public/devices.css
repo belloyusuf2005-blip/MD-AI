@@ -11,3 +11,9 @@ header .iconbtn{margin-left:0}
 .pill.off{color:#ffc2d4;border-color:#7a2a47}
 .cmd-status{font-size:14px;color:var(--dim);margin:4px 0 0;min-height:1.4em}
 .btn-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.cmd-history{margin-top:8px;border-top:1px solid var(--line);padding-top:6px;display:flex;flex-direction:column;gap:6px}
+.cmd-hist-row{display:flex;align-items:baseline;gap:6px;font-size:13px;color:var(--dim)}
+.cmd-hist-text{overflow-wrap:anywhere;flex:1}
+.pill.st-succeeded{color:#b9f3d0;border-color:#2c6a4a}
+.pill.st-failed,.pill.st-expired,.pill.st-cancelled{color:#ffc2d4;border-color:#7a2a47}
+.pill.st-pending,.pill.st-delivered{color:#fde68a;border-color:#785a1a}
