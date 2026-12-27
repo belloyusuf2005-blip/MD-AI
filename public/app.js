@@ -7,7 +7,7 @@ const synth = window.speechSynthesis;
 
 // ---------- Saved settings (this device only) ----------
 function loadPrefs() { try { return JSON.parse(localStorage.getItem("mdai_prefs") || "{}"); } catch { return {}; } }
-const prefs = Object.assign({ speak: false, rate: 1, voice: "", auto: false }, loadPrefs());
+const prefs = Object.assign({ speak: false, rate: 1, voice: "", auto: false, lang: "" }, loadPrefs());
 function savePrefs() { try { localStorage.setItem("mdai_prefs", JSON.stringify(prefs)); } catch {} }
 
 // ---------- Star field (drawn once) ----------
@@ -67,76 +67,123 @@ function add(role, text) {
 }
 async function typeOut(el, text) {
   setState("speaking");
+  const my = ++typeToken;
   if (matchMedia("(prefers-reduced-motion:reduce)").matches) { el.textContent = text; return; }
   const step = Math.max(1, Math.ceil(text.length / 180));
-  for (let i = 0; i <= text.length; i += step) { el.textContent = text.slice(0, i); log.scrollTop = log.scrollHeight; await new Promise((r) => setTimeout(r, 16)); }
+  for (let i = 0; i <= text.length; i += step) {
+    if (my !== typeToken) { el.textContent = text; return; }
+    el.textContent = text.slice(0, i); log.scrollTop = log.scrollHeight; await new Promise((r) => setTimeout(r, 16));
+  }
   el.textContent = text;
 }
 
 // ---------- Speaking (text-to-speech) ----------
-let speakToken = 0;
+let speakToken = 0, speakFinish = null, askToken = 0, typeToken = 0;
 function speak(text) {
   return new Promise((resolve) => {
     if (!prefs.speak || !synth) { resolve(false); return; }
-    synth.cancel();
+    stopSpeaking();
     const my = ++speakToken;
-    const clean = text.replace(/[*_`#>]/g, "");
+    let done = false;
+    const finish = (ok) => { if (done) return; done = true; clearTimeout(guard); if (speakFinish === finish) speakFinish = null; resolve(ok && my === speakToken); };
+    speakFinish = finish;
+    const clean = text.replace(/[*_`#>]/g, "").trim();
+    if (!clean) { finish(true); return; }
     const chunks = clean.match(/[^.!?\n]+[.!?]*\s*/g) || [clean]; // short pieces avoid mobile cut-offs
     const voice = synth.getVoices().find((v) => v.name === prefs.voice);
+    // Fallback timeout: some mobile browsers skip onend after long text or tab switches.
+    const maxMs = Math.min(90000, Math.max(8000, Math.round((clean.length / Math.max(0.7, prefs.rate)) * 95)));
+    const guard = setTimeout(() => finish(false), maxMs);
     chunks.forEach((c, i) => {
       const u = new SpeechSynthesisUtterance(c);
       u.rate = prefs.rate; if (voice) { u.voice = voice; u.lang = voice.lang; }
-      if (i === chunks.length - 1) u.onend = () => resolve(my === speakToken);
-      u.onerror = () => resolve(false);
+      if (i === chunks.length - 1) u.onend = () => finish(true);
+      u.onerror = () => finish(false);
       synth.speak(u);
     });
   });
 }
-function stopSpeaking() { speakToken++; if (synth) synth.cancel(); }
+function stopSpeaking() {
+  speakToken++;
+  typeToken++;
+  if (speakFinish) { const fn = speakFinish; speakFinish = null; fn(false); }
+  if (synth) try { synth.cancel(); } catch {}
+}
 
 // ---------- Listening (speech-to-text) ----------
-let rec = null, listening = false;
-function startListening() {
-  if (!SR || listening || send.disabled) return;
+let rec = null, listening = false, noSpeechCount = 0, userStoppedMic = false;
+function startListening(isRetry) {
+  if (!SR || listening) return;
+  if (send.disabled && orb.dataset.state !== "speaking") return;
+  if (orb.dataset.state === "speaking") { askToken++; send.disabled = false; }
   stopSpeaking();
-  rec = new SR(); rec.lang = navigator.language || "en-US"; rec.interimResults = true; rec.continuous = false;
-  let finalText = "";
+  userStoppedMic = false;
+  if (!isRetry) noSpeechCount = 0;
+  rec = new SR();
+  rec.lang = prefs.lang || navigator.language || "en-US";
+  rec.interimResults = true;
+  rec.continuous = false;
+  let finalText = "", hadError = false;
   rec.onstart = () => { listening = true; setState("listening"); mic.classList.add("on"); };
   rec.onresult = (e) => {
+    noSpeechCount = 0;
     let t = ""; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
     input.value = t; autosize();
     if (e.results[e.results.length - 1].isFinal) finalText = t;
   };
   rec.onerror = (e) => {
-    const msg = { "not-allowed": "Microphone permission was denied. Allow it in your browser's site settings, then try again.", "service-not-allowed": "Microphone permission was denied. Allow it in your browser's site settings, then try again.", "audio-capture": "No microphone was found.", "network": "Speech recognition needs an internet connection." }[e.error];
-    if (msg) { add("err", msg); setState("error"); setTimeout(() => { if (orb.dataset.state === "error") setState("idle"); }, 3000); }
+    hadError = e.error;
+    const msg = {
+      "not-allowed": "Microphone permission was denied. Allow it in your browser's site settings, then try again.",
+      "service-not-allowed": "Microphone permission was denied. Allow it in your browser's site settings, then try again.",
+      "audio-capture": "No microphone was found.",
+      "network": "Speech recognition needs an internet connection."
+    }[e.error];
+    if (msg) { userStoppedMic = true; add("err", msg); setState("error"); setTimeout(() => { if (orb.dataset.state === "error") setState("idle"); }, 3000); }
   };
   rec.onend = () => {
     listening = false; mic.classList.remove("on");
     const t = input.value.trim();
-    if (finalText && t) { input.value = ""; autosize(); ask(t); }
-    else if (orb.dataset.state === "listening") setState("idle");
+    if (finalText && t && !userStoppedMic) { noSpeechCount = 0; input.value = ""; autosize(); ask(t); return; }
+    if (!userStoppedMic && prefs.auto && hadError === "no-speech" && noSpeechCount < 2 && !document.hidden) {
+      noSpeechCount++;
+      setTimeout(() => startListening(true), 350);
+      return;
+    }
+    if (orb.dataset.state === "listening") setState("idle");
   };
-  try { rec.start(); } catch {}
+  try { rec.start(); } catch (err) {
+    listening = false; mic.classList.remove("on");
+    add("err", "Could not start microphone: " + (err.message || "try tapping again."));
+    setState("idle");
+  }
 }
-function stopListening() { if (rec && listening) { try { rec.abort(); } catch {} } }
-function stopAll() { stopSpeaking(); stopListening(); }
+function stopListening() { userStoppedMic = true; if (rec && listening) { try { rec.abort(); } catch {} } }
+function stopAll() { askToken++; stopSpeaking(); stopListening(); }
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopAll(); });
 
 // ---------- Asking ----------
 async function ask(text) {
   let resume = false;
+  const myAsk = ++askToken;
   history.push({ role: "user", text }); add("user", text); setState("thinking"); send.disabled = true;
   try {
     const { reply } = await api("/api/chat", { method: "POST", body: JSON.stringify({ messages: history, clientTime: new Date().toString() }) });
+    if (myAsk !== askToken) { history.push({ role: "assistant", text: reply }); return; }
     const spoken = speak(reply);
     await typeOut(add("ai", ""), reply);
     const finished = await spoken;
-    history.push({ role: "assistant", text: reply }); setState("idle");
-    if (finished && prefs.auto && SR) { resume = true; send.disabled = false; startListening(); }
+    history.push({ role: "assistant", text: reply });
+    if (myAsk !== askToken) return;
+    setState("idle");
+    if (finished && prefs.auto && SR && !document.hidden) { resume = true; send.disabled = false; startListening(); }
   } catch (err) {
-    history.pop(); add("err", err.message); setState("error");
-    setTimeout(() => { if (orb.dataset.state === "error") setState("idle"); }, 4000);
-  } finally { send.disabled = false; if (!resume) input.focus(); }
+    history.pop();
+    if (myAsk === askToken) {
+      add("err", err.message); setState("error");
+      setTimeout(() => { if (orb.dataset.state === "error") setState("idle"); }, 4000);
+    }
+  } finally { if (myAsk === askToken) { send.disabled = false; if (!resume) input.focus(); } }
 }
 
 $("form").addEventListener("submit", (e) => {
@@ -149,7 +196,7 @@ input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey 
 // Mic button and orb: tap to start, tap again to stop
 if (SR) mic.hidden = false;
 mic.addEventListener("click", () => { if (listening) stopListening(); else startListening(); });
-function orbTap() { const s = orb.dataset.state; if (s === "listening" || s === "speaking") { stopAll(); if (s === "speaking") setState("idle"); } }
+function orbTap() { const s = orb.dataset.state; if (s === "listening" || s === "speaking") { stopAll(); send.disabled = false; setState("idle"); } }
 orb.addEventListener("click", orbTap);
 orb.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); orbTap(); } });
 
