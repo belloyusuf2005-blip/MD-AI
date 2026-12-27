@@ -64,6 +64,7 @@
     const row = el("div", "btn-row");
     if (d.online) {
       if (d.capabilities.includes("open_app")) { row.append(button("Open YouTube", "alt", () => send(d, "open_app", { app: "youtube" }))); row.append(button("Open Chrome", "alt", () => send(d, "open_app", { app: "chrome" }))); }
+      if (d.capabilities.includes("navigate")) { row.append(button("Back", "alt", () => send(d, "navigate", { target: "back" }))); row.append(button("Home", "alt", () => send(d, "navigate", { target: "home" }))); row.append(button("Recents", "alt", () => send(d, "navigate", { target: "recents" }))); }
       if (d.capabilities.includes("notify")) row.append(button("Test notification", "alt", () => send(d, "notify", { title: "MD AI", body: "Test notification from your command centre." })));
     }
     let armed = null; const del = button("Disconnect", "alt", async () => {

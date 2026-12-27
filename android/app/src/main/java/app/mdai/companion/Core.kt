@@ -142,10 +142,21 @@ object Actions {
         "photos" to listOf("com.google.android.apps.photos", "com.sec.android.gallery3d")
     )
 
+    enum class Safety { DIRECT, SAFE_REVERSIBLE, IRREVERSIBLE }
+
+    val SUPPORTED_CAPABILITIES = listOf("open_app", "open_url", "navigate", "notify")
+
+    fun safety(type: String): Safety = when (type) {
+        "notify" -> Safety.DIRECT
+        "open_app", "open_url", "navigate" -> Safety.SAFE_REVERSIBLE
+        else -> Safety.IRREVERSIBLE
+    }
+
     fun describe(type: String, payload: JSONObject): String {
         return when (type) {
             "open_app" -> "open " + payload.optString("app")
             "open_url" -> "open a link"
+            "navigate" -> "navigate " + payload.optString("target").replace("_", " ")
             "notify" -> "show a notification"
             else -> type
         }
@@ -156,6 +167,7 @@ object Actions {
             when (type) {
                 "open_app" -> openApp(ctx, payload.optString("app"))
                 "open_url" -> openUrl(ctx, payload.optString("url"))
+                "navigate" -> MdaiAccessibilityService.navigate(payload.optString("target"))
                 "notify" -> Notifier.show(ctx, payload.optString("title"), payload.optString("body"))
                 else -> Outcome(false, "Unknown command type")
             }
@@ -165,9 +177,10 @@ object Actions {
     }
 
     private fun launch(ctx: Context, intent: Intent): Outcome {
+        val launcher = MdaiAccessibilityService.instance ?: ctx
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
-            ctx.startActivity(intent)
+            launcher.startActivity(intent)
             Outcome(true, "Launched")
         } catch (e: ActivityNotFoundException) {
             Outcome(false, "No app on this phone can handle that")

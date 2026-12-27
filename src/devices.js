@@ -6,7 +6,8 @@ const { sendJson, readJson, clientIp } = require("./http");
 const { createLimiter } = require("./ratelimit");
 
 const APPS = ["youtube", "chrome", "maps", "gmail", "camera", "settings", "calculator", "clock", "photos"];
-const CAPABILITIES = ["open_app", "open_url", "notify"];
+const NAV_TARGETS = ["back", "home", "recents", "notifications", "quick_settings"];
+const CAPABILITIES = ["open_app", "open_url", "navigate", "notify"];
 const ONLINE_SECONDS = 30, CODE_TTL_MS = 5 * 60 * 1000, COMMAND_TTL_SECONDS = 120;
 const NO_DB = "Devices are not connected yet. Add DATABASE_URL in your host's environment settings.";
 const pairLimit = createLimiter(5, 60000), pollLimit = createLimiter(40, 60000), cmdLimit = createLimiter(30, 60000);
@@ -41,6 +42,10 @@ function cleanCommand(type, payload, capabilities) {
     if (!/^https?:$/.test(u.protocol) || String(p.url).length > 2000) return { error: "Only http and https links up to 2000 characters are allowed." };
     return { type, payload: { url: u.toString() } };
   }
+  if (type === "navigate") {
+    const target = String(p.target || "").toLowerCase().replace(/\s+/g, "_");
+    return NAV_TARGETS.includes(target) ? { type, payload: { target } } : { error: "Unknown navigation action." };
+  }
   const title = String(p.title || "").trim(), body = String(p.body || "").trim();
   if (!title || title.length > 80 || !body || body.length > 300) return { error: "A notification needs a title (80 characters max) and text (300 max)." };
   return { type, payload: { title, body } };
@@ -70,6 +75,7 @@ function createPgStore() {
       return r.length > 0;
     },
     deviceRotate: async (id, hash) => (await q("UPDATE devices SET token_hash = $2::text WHERE id = $1::bigint AND revoked_at IS NULL RETURNING id", [id, hash])).length > 0,
+    deviceSetCaps: (id, caps) => q("UPDATE devices SET capabilities = $2::text WHERE id = $1::bigint AND revoked_at IS NULL", [id, caps]),
     cmdAdd: async (c) => (await q(`INSERT INTO commands (device_id, type, payload, expires_at) VALUES ($1::bigint, $2::text, $3::text, now() + ($4::int * interval '1 second')) RETURNING ${ccols}`, [c.deviceId, c.type, JSON.stringify(c.payload), c.ttl]))[0],
     cmdExpire: () => q("UPDATE commands SET status = 'expired', completed_at = now() WHERE status IN ('pending', 'delivered') AND expires_at < now()", []),
     cmdClaim: async (deviceId) => (await q(`UPDATE commands SET status = 'delivered', delivered_at = now() WHERE id = (SELECT id FROM commands WHERE device_id = $1::bigint AND status = 'pending' AND expires_at > now() ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING ${ccols}`, [deviceId]))[0] || null,
@@ -149,6 +155,12 @@ async function handleDevice(req, res, pathname) {
       const ok = await s.cmdComplete(r[1], device.id, b.ok === true, String(b.message || "").slice(0, 200));
       return ok ? sendJson(res, 200, { ok: true }) : sendJson(res, 409, { error: "That command isn't waiting for a result (already finished, expired, or not yours)." });
     }
+    if (pathname === "/api/device/capabilities" && req.method === "POST") {
+      const b = await readJson(req);
+      const caps = (Array.isArray(b.capabilities) ? b.capabilities : []).filter((c) => CAPABILITIES.includes(c));
+      await s.deviceSetCaps(device.id, caps.join(","));
+      return sendJson(res, 200, { ok: true, capabilities: caps });
+    }
     if (pathname === "/api/device/renew" && req.method === "POST") {
       const token = newToken();
       return (await s.deviceRotate(device.id, hashToken(token))) ? sendJson(res, 200, { token }) : sendJson(res, 401, { error: "Device not recognised." });
@@ -160,23 +172,33 @@ async function handleDevice(req, res, pathname) {
 // ---------- Chat: "open YouTube", "open https://..." (sent to the phone, result reported honestly) ----------
 const OPEN_APP_RE = new RegExp("^\\s*(?:please\\s+)?open\\s+(?:the\\s+)?(" + APPS.join("|") + ")(?:\\s+app)?\\s*[.!]?\\s*$", "i");
 const OPEN_URL_RE = /^\s*(?:please\s+)?open\s+(https?:\/\/\S+)\s*$/i;
+const NAV_RE = /^\s*(?:please\s+)?(?:go\s+(back|home)|open\s+(recents|notifications|quick\s+settings))\s*[.!]?\s*$/i;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function chatCommand(text, waitMs = 12000) {
-  const a = OPEN_APP_RE.exec(text || ""), u = a ? null : OPEN_URL_RE.exec(text || "");
-  if (!a && !u) return null;
+  const a = OPEN_APP_RE.exec(text || "");
+  const u = a ? null : OPEN_URL_RE.exec(text || "");
+  const n = (a || u) ? null : NAV_RE.exec(text || "");
+  if (!a && !u && !n) return null;
   const s = getStore();
   if (!s) return { status: 503, body: { error: NO_DB } };
   try {
-    const c = a ? cleanCommand("open_app", { app: a[1] }) : cleanCommand("open_url", { url: u[1] });
+    const c = a
+      ? cleanCommand("open_app", { app: a[1] })
+      : u
+        ? cleanCommand("open_url", { url: u[1] })
+        : cleanCommand("navigate", { target: n[1] || n[2] });
     if (c.error) return { status: 200, body: { reply: c.error, saved: false } };
-    const devices = (await s.deviceList()).filter((d) => online(d) && d.capabilities.split(",").includes(c.type));
-    if (!devices.length) return { status: 200, body: { reply: "No phone is connected right now. Open the MD AI app on your phone and tap Connect, or pair it in the Devices screen.", saved: false } };
-    const d = devices[0], what = a ? a[1].toLowerCase() : "the link";
+    const onlineDevices = (await s.deviceList()).filter((d) => online(d));
+    if (!onlineDevices.length) return { status: 200, body: { reply: "No phone is connected right now. Open the MD AI app on your phone and tap Connect, or pair it in the Devices screen.", saved: false } };
+    const devices = onlineDevices.filter((d) => d.capabilities.split(",").includes(c.type));
+    if (!devices.length) return { status: 200, body: { reply: "Your phone is connected, but it doesn't support that action yet. Update the MD AI app or re-pair it in the Devices screen.", saved: false } };
+    const d = devices[0];
+    const what = a ? a[1].toLowerCase() : u ? "the link" : (n[1] || n[2]).toLowerCase().replace(/\s+/g, " ");
     const cmd = await s.cmdAdd({ deviceId: d.id, type: c.type, payload: c.payload, ttl: COMMAND_TTL_SECONDS });
     const end = Date.now() + waitMs; let cur = cmd;
     while (Date.now() < end) {
       await sleep(400); cur = await s.cmdGet(cmd.id);
-      if (cur.status === "succeeded") return { status: 200, body: { reply: `Done. Opened ${what} on ${d.name}.`, saved: true } };
+      if (cur.status === "succeeded") return { status: 200, body: { reply: n ? `Done. Navigated (${what}) on ${d.name}.` : `Done. Opened ${what} on ${d.name}.`, saved: true } };
       if (cur.status === "failed") return { status: 200, body: { reply: `Your phone reported a problem: ${cur.result || "no details"}.`, saved: false } };
       if (cur.status === "cancelled" || cur.status === "expired") break;
     }

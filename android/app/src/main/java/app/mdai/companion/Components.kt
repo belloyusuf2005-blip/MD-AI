@@ -1,6 +1,8 @@
 package app.mdai.companion
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationManager
@@ -11,12 +13,16 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -28,6 +34,64 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+
+// Enables notification-free safe/reversible actions (opening apps, links, navigating screens)
+// while the app is in the background. Irreversible actions still require tapping a confirmation notification.
+class MdaiAccessibilityService : AccessibilityService() {
+    companion object {
+        @Volatile
+        var instance: MdaiAccessibilityService? = null
+            private set
+
+        fun isEnabledInSettings(ctx: Context): Boolean {
+            val am = ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return false
+            val list = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            return list.any {
+                val si = it.resolveInfo?.serviceInfo
+                si != null && si.packageName == ctx.packageName && si.name == MdaiAccessibilityService::class.java.name
+            }
+        }
+
+        fun navigate(target: String): Outcome {
+            val svc = instance
+                ?: return Outcome(false, "Enable MD AI Accessibility in Android Settings to navigate screens")
+            val global = when (target) {
+                "back" -> GLOBAL_ACTION_BACK
+                "home" -> GLOBAL_ACTION_HOME
+                "recents" -> GLOBAL_ACTION_RECENTS
+                "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
+                "quick_settings" -> GLOBAL_ACTION_QUICK_SETTINGS
+                else -> return Outcome(false, "Unknown navigation action: $target")
+            }
+            return if (svc.performGlobalAction(global)) Outcome(true, "Navigated: $target")
+            else Outcome(false, "Android did not allow that navigation action")
+        }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        AppState.log("Accessibility service active (safe actions run without confirmation)")
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Screen content is not read.
+    }
+
+    override fun onInterrupt() {
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        if (instance === this) instance = null
+        AppState.log("Accessibility service turned off")
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+}
 
 // Keeps the phone checking in with the server and runs approved commands.
 class ConnectionService : Service() {
@@ -107,14 +171,29 @@ class ConnectionService : Service() {
         }
     }
 
+    private fun syncCapabilities(): Boolean {
+        return try {
+            val body = JSONObject().put("capabilities", JSONArray(Actions.SUPPORTED_CAPABILITIES))
+            Api.request(Prefs.server(this), "/api/device/capabilities", "POST", Prefs.token(this), body)
+            true
+        } catch (e: ApiException) {
+            // Stop retrying if an older server does not expose this endpoint yet.
+            e.status == 404
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun loop() {
         var failures = 0
+        var capsSynced = false
         while (running) {
             try {
                 val res = Api.request(Prefs.server(this), "/api/device/poll", "GET", Prefs.token(this), null)
                 if (failures > 0 || AppState.status != "Connected") AppState.log("Connected")
                 failures = 0
                 AppState.status = "Connected"
+                if (!capsSynced) capsSynced = syncCapabilities()
                 val cmd = res.optJSONObject("command")
                 if (cmd != null) handle(cmd)
                 pause(4000)
@@ -146,11 +225,26 @@ class ConnectionService : Service() {
         val type = cmd.optString("type")
         val payload = cmd.optJSONObject("payload") ?: JSONObject()
         AppState.log("Command: " + Actions.describe(type, payload))
-        if (type == "notify" || AppState.foreground) {
+        val safety = Actions.safety(type)
+        if (safety == Actions.Safety.DIRECT) {
             val outcome = Actions.run(applicationContext, type, payload)
             AppState.log("Result: " + outcome.message)
             Reporter.report(this, id, outcome)
             return
+        }
+        if (safety == Actions.Safety.SAFE_REVERSIBLE) {
+            if (type == "navigate" && MdaiAccessibilityService.instance == null) {
+                val outcome = Outcome(false, "Enable MD AI Accessibility in Android Settings to navigate screens")
+                AppState.log("Blocked: " + outcome.message)
+                Reporter.report(this, id, outcome)
+                return
+            }
+            if (AppState.foreground || MdaiAccessibilityService.instance != null) {
+                val outcome = Actions.run(applicationContext, type, payload)
+                AppState.log("Result: " + outcome.message)
+                Reporter.report(this, id, outcome)
+                return
+            }
         }
         val blocked = Approvals.ask(applicationContext, id, type, payload)
         if (blocked != null) {
@@ -215,6 +309,7 @@ class MainActivity : Activity() {
     private lateinit var pairBox: LinearLayout
     private lateinit var infoView: TextView
     private lateinit var statusView: TextView
+    private lateinit var accessibilityStatusView: TextView
     private lateinit var logView: TextView
     private lateinit var pairButton: Button
     private lateinit var connectButton: Button
@@ -313,6 +408,40 @@ class MainActivity : Activity() {
         forgetButton = makeButton("Forget this phone")
         root.addView(forgetButton)
 
+        root.addView(makeLabel("Accessibility & confirmation rules"))
+        accessibilityStatusView = TextView(this)
+        accessibilityStatusView.setTextColor(Color.parseColor("#B9F3D0"))
+        accessibilityStatusView.textSize = 14f
+        accessibilityStatusView.setPadding(0, dp(2), 0, dp(6))
+        root.addView(accessibilityStatusView)
+
+        val setupSteps = TextView(this)
+        setupSteps.text = "How to enable Accessibility (optional, for automatic safe actions):\n" +
+            "1. If installed via APK (not Play Store) on Android 13+: tap Open App info -> tap the 3-dot menu -> Allow restricted settings.\n" +
+            "2. Tap Open Accessibility settings -> Installed apps -> MD AI -> turn On."
+        setupSteps.setTextColor(Color.parseColor("#9D93C9"))
+        setupSteps.textSize = 13f
+        setupSteps.setPadding(0, 0, 0, dp(8))
+        root.addView(setupSteps)
+
+        val a11yRow = LinearLayout(this)
+        a11yRow.orientation = LinearLayout.HORIZONTAL
+        val openA11yBtn = makeButton("Accessibility settings")
+        val openAppInfoBtn = makeButton("Open App info")
+        val btnParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        a11yRow.addView(openA11yBtn, btnParams)
+        a11yRow.addView(openAppInfoBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(a11yRow)
+
+        val rulesDoc = TextView(this)
+        rulesDoc.text = "Which actions need confirmation:\n" +
+            "- No confirmation needed (when Accessibility is On): opening approved apps, opening http/https links, navigating screens (Back, Home, Recents, Notifications, Quick settings), and showing notifications.\n" +
+            "- Always requires tapping a notification: irreversible actions (sending messages, posting content, deleting items), plus opening apps/links from the background when Accessibility is Off."
+        rulesDoc.setTextColor(Color.parseColor("#9D93C9"))
+        rulesDoc.textSize = 13f
+        rulesDoc.setPadding(0, dp(8), 0, dp(6))
+        root.addView(rulesDoc)
+
         root.addView(makeLabel("Recent activity"))
         logView = TextView(this)
         logView.setTextColor(Color.parseColor("#ECE7FF"))
@@ -332,6 +461,21 @@ class MainActivity : Activity() {
             Prefs.clear(this)
             AppState.log("Forgot this phone. Also disconnect it in the Devices screen of the web app.")
             refresh()
+        }
+        openA11yBtn.setOnClickListener {
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } catch (_: Exception) {
+                Toast.makeText(this, "Open Android Settings -> Accessibility manually", Toast.LENGTH_LONG).show()
+            }
+        }
+        openAppInfoBtn.setOnClickListener {
+            try {
+                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                startActivity(intent)
+            } catch (_: Exception) {
+                Toast.makeText(this, "Open Android Settings -> Apps -> MD AI manually", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -367,7 +511,7 @@ class MainActivity : Activity() {
                 val body = JSONObject()
                 body.put("code", code)
                 body.put("name", name)
-                body.put("capabilities", JSONArray(listOf("open_app", "open_url", "notify")))
+                body.put("capabilities", JSONArray(Actions.SUPPORTED_CAPABILITIES))
                 val res = Api.request(server, "/api/device/pair", "POST", null, body)
                 Prefs.save(this, server, res.getString("token"))
                 AppState.status = "Not connected"
@@ -423,6 +567,14 @@ class MainActivity : Activity() {
             else -> "Not paired"
         }
         infoView.text = if (paired) "Paired with " + Prefs.server(this) else "Enter your server address and a pairing code to link this phone."
+        val a11yActive = MdaiAccessibilityService.instance != null
+        val a11ySetting = MdaiAccessibilityService.isEnabledInSettings(this)
+        accessibilityStatusView.text = when {
+            a11yActive -> "Accessibility: Active (safe actions run without a tap)"
+            a11ySetting -> "Accessibility: Enabled in Settings (waiting for service to bind)"
+            else -> "Accessibility: Off (background app/link opens need a notification tap)"
+        }
+        accessibilityStatusView.setTextColor(Color.parseColor(if (a11yActive) "#B9F3D0" else "#FCD34D"))
         logView.text = AppState.logText()
     }
 }

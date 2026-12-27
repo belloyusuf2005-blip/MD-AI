@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Lets MD AI open approved apps, open links, and navigate screens (Back, Home, Recents) in the background without requiring a notification tap. Irreversible actions still require your confirmation. Screen content is not read.</string>
+</resources>
