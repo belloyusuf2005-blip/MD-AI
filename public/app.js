@@ -39,9 +39,20 @@ async function api(path, options) {
 async function loadStatus() {
   const chip = $("status");
   try {
-    const { provider } = await api("/api/status");
+    const s = await api("/api/status");
+    const { provider } = s;
     chip.textContent = provider.configured ? `${provider.name} key set` : `${provider.name} key missing`;
     chip.className = "chip " + (provider.configured ? "ok" : "bad");
+    const box = $("sysStatus");
+    if (box) {
+      const lines = [
+        `AI provider: ${provider.name} (${provider.model || "default"}) — ${provider.configured ? "key set" : "key missing"}`,
+        `Database (memory/tasks/devices/automations): ${s.memory && s.memory.enabled ? "connected" : "needs DATABASE_URL"}`,
+        `Web research: ${s.research && s.research.enabled ? s.research.provider + " ready" : "add TAVILY_API_KEY or BRAVE_SEARCH_API_KEY"}`,
+        `Architecture (NBC): ${s.architecture && s.architecture.enabled ? "ready" : (s.architecture && s.architecture.error ? "data file needs replacement" : "unavailable")}`,
+      ];
+      box.textContent = lines.join("\n");
+    }
     show("app"); input.focus();
   } catch (e) {
     if (e.message !== "Please log in.") { chip.textContent = "Server unreachable"; chip.className = "chip bad"; show("app"); }
@@ -213,12 +224,13 @@ else { $("optSpeak").disabled = true; $("optVoice").disabled = true; $("optRate"
 if (!SR) $("autoRow").hidden = true;
 
 $("optSpeak").checked = prefs.speak; $("optAuto").checked = prefs.auto; $("optRate").value = prefs.rate; $("rateVal").textContent = prefs.rate + "x";
+if ($("optLang")) { $("optLang").value = prefs.lang || ""; $("optLang").addEventListener("change", (e) => { prefs.lang = e.target.value; savePrefs(); }); }
 $("optSpeak").addEventListener("change", (e) => { prefs.speak = e.target.checked; if (!prefs.speak) { prefs.auto = false; $("optAuto").checked = false; stopSpeaking(); } savePrefs(); });
 $("optAuto").addEventListener("change", (e) => { prefs.auto = e.target.checked; if (prefs.auto && !prefs.speak) { prefs.speak = true; $("optSpeak").checked = true; } savePrefs(); });
 $("optVoice").addEventListener("change", (e) => { prefs.voice = e.target.value; savePrefs(); });
 $("optRate").addEventListener("input", (e) => { prefs.rate = Number(e.target.value); $("rateVal").textContent = prefs.rate + "x"; savePrefs(); });
 $("testVoice").addEventListener("click", () => { const was = prefs.speak; prefs.speak = true; speak("Hello. This is how I will sound.").then(() => { prefs.speak = was; }); });
-$("gear").addEventListener("click", () => { $("sheet").hidden = false; });
+$("gear").addEventListener("click", () => { $("sheet").hidden = false; loadStatus(); });
 $("closeSheet").addEventListener("click", () => { stopSpeaking(); $("sheet").hidden = true; });
 
 loadStatus();

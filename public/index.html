@@ -53,14 +53,26 @@
 <div id="sheet" class="sheet" hidden>
   <div class="card" role="dialog" aria-label="Settings">
     <h2>Settings</h2>
+    <div id="sysStatus" class="note" style="padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--panel);white-space:pre-line">Checking server status...</div>
+    <p style="margin:6px 0 0;font:600 13px var(--display);letter-spacing:.06em;color:var(--dim)">VOICE</p>
     <label class="row"><input type="checkbox" id="optSpeak"> Speak replies aloud</label>
     <label for="optVoice">Voice</label>
     <select id="optVoice"></select>
+    <label for="optLang">Speech recognition language</label>
+    <select id="optLang">
+      <option value="">Browser default</option>
+      <option value="en-US">English (US)</option>
+      <option value="en-GB">English (UK)</option>
+      <option value="en-NG">English (Nigeria)</option>
+    </select>
     <label for="optRate">Speed <span id="rateVal"></span></label>
     <input type="range" id="optRate" min="0.7" max="1.4" step="0.05">
     <label class="row" id="autoRow"><input type="checkbox" id="optAuto"> Keep listening after each reply</label>
     <button type="button" id="testVoice" class="alt">Test voice</button>
-    <p class="note">Voices come from your phone's browser, so quality varies. Settings are saved on this device only.</p>
+    <p class="note">Voices come from your phone's browser, so quality varies. Voice settings are saved on this device only.</p>
+    <p style="margin:6px 0 0;font:600 13px var(--display);letter-spacing:.06em;color:var(--dim)">PHONE CONFIRMATION RULES</p>
+    <p class="note">Automatic with Android Accessibility On: opening approved apps, opening links, navigating (Back/Home/Recents), Spotify controls/search, WhatsApp pre-filled drafts, and notifications. Always requires tapping a confirmation notification on your phone: WhatsApp auto-send and other irreversible actions. Configure Accessibility inside the MD AI Android app.</p>
+    <p style="margin:6px 0 0;font:600 13px var(--display);letter-spacing:.06em;color:var(--dim)">TOOLS &amp; ACCOUNT</p>
     <button type="button" id="install-md-ai" class="alt" hidden>Install MD AI on this device</button>
     <a href="/architecture" class="alt" style="display:block;text-align:center;text-decoration:none;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:11px 14px;font:600 15px var(--display)">Architecture (Building Code)</a>
     <button type="button" id="logout" class="alt">Log out</button>
