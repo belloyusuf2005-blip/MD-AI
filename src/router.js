@@ -10,6 +10,7 @@ const productivity = require("./productivity");
 const devices = require("./devices");
 const research = require("./research");
 const files = require("./files");
+const automations = require("./automations");
 const icons = require("./icons");
 const ARCH_HTML = path.join(__dirname, "..", "architecture", "public", "index.html");
 const archLimit = createLimiter(20, 60000);
@@ -136,6 +137,7 @@ async function handle(req, res) {
     if (pathname === "/api/memories" || pathname.startsWith("/api/memories/")) return handleMemories(req, res, pathname);
     if (/^\/api\/(tasks|notes)(\/|$)/.test(pathname)) return productivity.handle(req, res, pathname);
     if (/^\/api\/devices(\/|$)/.test(pathname)) return devices.handleOwner(req, res, pathname);
+    if (/^\/api\/automations(\/|$)/.test(pathname)) return automations.handle(req, res, pathname);
     if (pathname === "/api/research") return research.handle(req, res);
     if (pathname === "/api/files/analyze") return files.handle(req, res);
     if (pathname === "/api/architecture/ask") {
@@ -174,7 +176,16 @@ async function handle(req, res) {
           return sendJson(res, 200, { reply: `Saved to memory: ${toRemember}`, saved: true });
         } catch (err) { return sendJson(res, err.status || 500, { error: err.message }); }
       }
-      const cmd = await productivity.chatCommand(last) || await devices.chatCommand(last) || await research.chatCommand(last);
+      const autoCmd = await automations.runChatTrigger(last);
+      if (autoCmd) return sendJson(res, autoCmd.status, autoCmd.body);
+      const prodCmd = await productivity.chatCommand(last);
+      if (prodCmd) {
+        if (prodCmd.body && prodCmd.body.saved && /^Added task:/i.test(prodCmd.body.reply || "")) {
+          await automations.runTaskAdded(prodCmd.body.reply.slice(12));
+        }
+        return sendJson(res, prodCmd.status, prodCmd.body);
+      }
+      const cmd = await devices.chatCommand(last) || await research.chatCommand(last);
       if (cmd) return sendJson(res, cmd.status, cmd.body);
       try {
         let memoryContext = "";
