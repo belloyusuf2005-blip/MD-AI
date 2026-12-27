@@ -23,6 +23,7 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -65,6 +66,41 @@ class MdaiAccessibilityService : AccessibilityService() {
             }
             return if (svc.performGlobalAction(global)) Outcome(true, "Navigated: $target")
             else Outcome(false, "Android did not allow that navigation action")
+        }
+
+        // Only invoked after the user explicitly taps an approval notification for WhatsApp auto-send.
+        fun clickWhatsAppSend(pkg: String): Boolean {
+            val svc = instance ?: return false
+            val deadline = System.currentTimeMillis() + 6000L
+            while (System.currentTimeMillis() < deadline) {
+                try { Thread.sleep(400) } catch (_: InterruptedException) { return false }
+                val root = svc.rootInActiveWindow ?: continue
+                try {
+                    val rootPkg = root.packageName?.toString() ?: ""
+                    if (rootPkg == pkg || rootPkg.startsWith("com.whatsapp")) {
+                        val byId = root.findAccessibilityNodeInfosByViewId("$rootPkg:id/send")
+                        val target = byId.firstOrNull { it.isClickable && it.isEnabled }
+                            ?: findClickableByDesc(root, "send")
+                        if (target != null) {
+                            return target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        }
+                    }
+                } finally {
+                    try { root.recycle() } catch (_: Exception) {}
+                }
+            }
+            return false
+        }
+
+        private fun findClickableByDesc(node: AccessibilityNodeInfo?, desc: String): AccessibilityNodeInfo? {
+            if (node == null) return null
+            val cd = node.contentDescription?.toString()?.trim()?.lowercase()
+            if (cd == desc && node.isClickable && node.isEnabled) return node
+            for (i in 0 until node.childCount) {
+                val found = findClickableByDesc(node.getChild(i), desc)
+                if (found != null) return found
+            }
+            return null
         }
     }
 
@@ -225,7 +261,7 @@ class ConnectionService : Service() {
         val type = cmd.optString("type")
         val payload = cmd.optJSONObject("payload") ?: JSONObject()
         AppState.log("Command: " + Actions.describe(type, payload))
-        val safety = Actions.safety(type)
+        val safety = Actions.safety(type, payload)
         if (safety == Actions.Safety.DIRECT) {
             val outcome = Actions.run(applicationContext, type, payload)
             AppState.log("Result: " + outcome.message)
@@ -239,12 +275,24 @@ class ConnectionService : Service() {
                 Reporter.report(this, id, outcome)
                 return
             }
+            if (type == "spotify" && payload.optString("action") != "search") {
+                val outcome = Actions.run(applicationContext, type, payload)
+                AppState.log("Result: " + outcome.message)
+                Reporter.report(this, id, outcome)
+                return
+            }
             if (AppState.foreground || MdaiAccessibilityService.instance != null) {
                 val outcome = Actions.run(applicationContext, type, payload)
                 AppState.log("Result: " + outcome.message)
                 Reporter.report(this, id, outcome)
                 return
             }
+        }
+        if (type == "whatsapp" && payload.optBoolean("autoSend", false) && MdaiAccessibilityService.instance == null) {
+            val outcome = Outcome(false, "Enable MD AI Accessibility in Android Settings to auto-send WhatsApp messages")
+            AppState.log("Blocked: " + outcome.message)
+            Reporter.report(this, id, outcome)
+            return
         }
         val blocked = Approvals.ask(applicationContext, id, type, payload)
         if (blocked != null) {
@@ -287,10 +335,22 @@ class ApproveActivity : Activity() {
         }
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(pending.notifId)
-        val outcome = Actions.run(this, type, payload)
-        AppState.log("Approved: " + Actions.describe(type, payload) + " -> " + outcome.message)
+        val outcome = if (type == "whatsapp" && payload.optBoolean("autoSend", false)) {
+            Outcome(true, "Approved; sending in background")
+        } else {
+            Actions.run(this, type, payload)
+        }
+        AppState.log("Approved: " + Actions.describe(type, payload) + (if (type == "whatsapp" && payload.optBoolean("autoSend", false)) "" else " -> " + outcome.message))
         val app = applicationContext
-        Thread { Reporter.report(app, id, outcome) }.start()
+        if (type == "whatsapp" && payload.optBoolean("autoSend", false)) {
+            Thread {
+                val res = Actions.run(app, type, payload)
+                AppState.log("Result: " + res.message)
+                Reporter.report(app, id, res)
+            }.start()
+        } else {
+            Thread { Reporter.report(app, id, outcome) }.start()
+        }
         finish()
     }
 }
@@ -435,8 +495,8 @@ class MainActivity : Activity() {
 
         val rulesDoc = TextView(this)
         rulesDoc.text = "Which actions need confirmation:\n" +
-            "- No confirmation needed (when Accessibility is On): opening approved apps, opening http/https links, navigating screens (Back, Home, Recents, Notifications, Quick settings), and showing notifications.\n" +
-            "- Always requires tapping a notification: irreversible actions (sending messages, posting content, deleting items), plus opening apps/links from the background when Accessibility is Off."
+            "- No confirmation needed (when Accessibility is On): opening approved apps, opening http/https links, navigating screens (Back, Home, Recents, Notifications, Quick settings), WhatsApp pre-filled drafts, Spotify controls/search, and showing notifications.\n" +
+            "- Always requires tapping a notification: irreversible actions (WhatsApp auto-send, sending messages, posting content, deleting items), plus opening apps/links/drafts from the background when Accessibility is Off."
         rulesDoc.setTextColor(Color.parseColor("#9D93C9"))
         rulesDoc.textSize = 13f
         rulesDoc.setPadding(0, dp(8), 0, dp(6))

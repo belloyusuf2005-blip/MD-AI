@@ -5,9 +5,10 @@ const { makeQuery } = require("./db");
 const { sendJson, readJson, clientIp } = require("./http");
 const { createLimiter } = require("./ratelimit");
 
-const APPS = ["youtube", "chrome", "maps", "gmail", "camera", "settings", "calculator", "clock", "photos"];
+const APPS = ["youtube", "chrome", "maps", "gmail", "camera", "settings", "calculator", "clock", "photos", "spotify", "whatsapp"];
 const NAV_TARGETS = ["back", "home", "recents", "notifications", "quick_settings"];
-const CAPABILITIES = ["open_app", "open_url", "navigate", "notify"];
+const SPOTIFY_ACTIONS = ["play", "pause", "next", "previous", "search"];
+const CAPABILITIES = ["open_app", "open_url", "navigate", "spotify", "whatsapp", "notify"];
 const ONLINE_SECONDS = 30, CODE_TTL_MS = 5 * 60 * 1000, COMMAND_TTL_SECONDS = 120;
 const NO_DB = "Devices are not connected yet. Add DATABASE_URL in your host's environment settings.";
 const pairLimit = createLimiter(5, 60000), pollLimit = createLimiter(40, 60000), cmdLimit = createLimiter(30, 60000);
@@ -45,6 +46,23 @@ function cleanCommand(type, payload, capabilities) {
   if (type === "navigate") {
     const target = String(p.target || "").toLowerCase().replace(/\s+/g, "_");
     return NAV_TARGETS.includes(target) ? { type, payload: { target } } : { error: "Unknown navigation action." };
+  }
+  if (type === "spotify") {
+    const action = String(p.action || "").toLowerCase();
+    if (!SPOTIFY_ACTIONS.includes(action)) return { error: "Unknown Spotify action." };
+    if (action === "search") {
+      const query = String(p.query || "").trim();
+      if (!query || query.length > 150) return { error: "Spotify search needs a query (1 to 150 characters)." };
+      return { type, payload: { action, query } };
+    }
+    return { type, payload: { action } };
+  }
+  if (type === "whatsapp") {
+    const phone = String(p.phone || "").replace(/[^0-9]/g, "");
+    const message = String(p.message || "").trim();
+    if (phone.length < 7 || phone.length > 15) return { error: "WhatsApp needs a phone number with 7 to 15 digits (include country code)." };
+    if (!message || message.length > 1000) return { error: "WhatsApp message must be 1 to 1000 characters." };
+    return { type, payload: { phone, message, autoSend: p.autoSend === true } };
   }
   const title = String(p.title || "").trim(), body = String(p.body || "").trim();
   if (!title || title.length > 80 || !body || body.length > 300) return { error: "A notification needs a title (80 characters max) and text (300 max)." };
@@ -169,36 +187,50 @@ async function handleDevice(req, res, pathname) {
   } catch (err) { return sendJson(res, err.status || 500, { error: err.message }); }
 }
 
-// ---------- Chat: "open YouTube", "open https://..." (sent to the phone, result reported honestly) ----------
+// ---------- Chat: "open YouTube", "play ... on spotify", "whatsapp +234...: hi" ----------
 const OPEN_APP_RE = new RegExp("^\\s*(?:please\\s+)?open\\s+(?:the\\s+)?(" + APPS.join("|") + ")(?:\\s+app)?\\s*[.!]?\\s*$", "i");
 const OPEN_URL_RE = /^\s*(?:please\s+)?open\s+(https?:\/\/\S+)\s*$/i;
 const NAV_RE = /^\s*(?:please\s+)?(?:go\s+(back|home)|open\s+(recents|notifications|quick\s+settings))\s*[.!]?\s*$/i;
+const SPOTIFY_SEARCH_RE = /^\s*(?:please\s+)?(?:play\s+(.{1,150}?)\s+on\s+spotify|search\s+spotify\s+for\s+(.{1,150}))\s*[.!]?\s*$/i;
+const SPOTIFY_CTRL_RE = /^\s*(?:please\s+)?(?:(pause|play|resume)\s+(?:spotify|music)|(next|skip)\s+(?:track|song)|(previous)\s+(?:track|song))\s*[.!]?\s*$/i;
+const WHATSAPP_RE = /^\s*(?:please\s+)?(?:(send\s+)?whatsapp(?:\s+now)?(?:\s+to)?)\s+(\+?[0-9][0-9\s\-]{5,20})\s*:\s*([\s\S]{1,1000})$/i;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function chatCommand(text, waitMs = 12000) {
-  const a = OPEN_APP_RE.exec(text || "");
-  const u = a ? null : OPEN_URL_RE.exec(text || "");
-  const n = (a || u) ? null : NAV_RE.exec(text || "");
-  if (!a && !u && !n) return null;
+  const raw = text || "";
+  const a = OPEN_APP_RE.exec(raw);
+  const u = a ? null : OPEN_URL_RE.exec(raw);
+  const n = (a || u) ? null : NAV_RE.exec(raw);
+  const ss = (a || u || n) ? null : SPOTIFY_SEARCH_RE.exec(raw);
+  const sc = (a || u || n || ss) ? null : SPOTIFY_CTRL_RE.exec(raw);
+  const wa = (a || u || n || ss || sc) ? null : WHATSAPP_RE.exec(raw);
+  if (!a && !u && !n && !ss && !sc && !wa) return null;
   const s = getStore();
   if (!s) return { status: 503, body: { error: NO_DB } };
   try {
-    const c = a
-      ? cleanCommand("open_app", { app: a[1] })
-      : u
-        ? cleanCommand("open_url", { url: u[1] })
-        : cleanCommand("navigate", { target: n[1] || n[2] });
+    let c, label;
+    if (a) { c = cleanCommand("open_app", { app: a[1] }); label = `Opened ${a[1].toLowerCase()}`; }
+    else if (u) { c = cleanCommand("open_url", { url: u[1] }); label = "Opened the link"; }
+    else if (n) { const what = (n[1] || n[2]).toLowerCase().replace(/\s+/g, " "); c = cleanCommand("navigate", { target: what }); label = `Navigated (${what})`; }
+    else if (ss) { const q = (ss[1] || ss[2]).trim(); c = cleanCommand("spotify", { action: "search", query: q }); label = `Sent "${q}" to Spotify`; }
+    else if (sc) {
+      const action = sc[1] ? (sc[1].toLowerCase() === "pause" ? "pause" : "play") : sc[2] ? "next" : "previous";
+      c = cleanCommand("spotify", { action }); label = `Sent Spotify ${action}`;
+    } else {
+      const autoSend = /\bnow\b/i.test(raw.slice(0, 35));
+      c = cleanCommand("whatsapp", { phone: wa[2], message: wa[3], autoSend });
+      label = autoSend ? "Sent WhatsApp message" : "Opened WhatsApp draft";
+    }
     if (c.error) return { status: 200, body: { reply: c.error, saved: false } };
     const onlineDevices = (await s.deviceList()).filter((d) => online(d));
     if (!onlineDevices.length) return { status: 200, body: { reply: "No phone is connected right now. Open the MD AI app on your phone and tap Connect, or pair it in the Devices screen.", saved: false } };
     const devices = onlineDevices.filter((d) => d.capabilities.split(",").includes(c.type));
     if (!devices.length) return { status: 200, body: { reply: "Your phone is connected, but it doesn't support that action yet. Update the MD AI app or re-pair it in the Devices screen.", saved: false } };
     const d = devices[0];
-    const what = a ? a[1].toLowerCase() : u ? "the link" : (n[1] || n[2]).toLowerCase().replace(/\s+/g, " ");
     const cmd = await s.cmdAdd({ deviceId: d.id, type: c.type, payload: c.payload, ttl: COMMAND_TTL_SECONDS });
     const end = Date.now() + waitMs; let cur = cmd;
     while (Date.now() < end) {
       await sleep(400); cur = await s.cmdGet(cmd.id);
-      if (cur.status === "succeeded") return { status: 200, body: { reply: n ? `Done. Navigated (${what}) on ${d.name}.` : `Done. Opened ${what} on ${d.name}.`, saved: true } };
+      if (cur.status === "succeeded") return { status: 200, body: { reply: `Done. ${label} on ${d.name}.`, saved: true } };
       if (cur.status === "failed") return { status: 200, body: { reply: `Your phone reported a problem: ${cur.result || "no details"}.`, saved: false } };
       if (cur.status === "cancelled" || cur.status === "expired") break;
     }

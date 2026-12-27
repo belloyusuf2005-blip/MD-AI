@@ -5,14 +5,17 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.SearchManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.Settings
+import android.view.KeyEvent
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -139,16 +142,19 @@ object Actions {
         "gmail" to listOf("com.google.android.gm"),
         "calculator" to listOf("com.google.android.calculator", "com.sec.android.app.popupcalculator", "com.android.calculator2"),
         "clock" to listOf("com.google.android.deskclock", "com.sec.android.app.clockpackage", "com.android.deskclock"),
-        "photos" to listOf("com.google.android.apps.photos", "com.sec.android.gallery3d")
+        "photos" to listOf("com.google.android.apps.photos", "com.sec.android.gallery3d"),
+        "spotify" to listOf("com.spotify.music"),
+        "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b")
     )
 
     enum class Safety { DIRECT, SAFE_REVERSIBLE, IRREVERSIBLE }
 
-    val SUPPORTED_CAPABILITIES = listOf("open_app", "open_url", "navigate", "notify")
+    val SUPPORTED_CAPABILITIES = listOf("open_app", "open_url", "navigate", "spotify", "whatsapp", "notify")
 
-    fun safety(type: String): Safety = when (type) {
+    fun safety(type: String, payload: JSONObject = JSONObject()): Safety = when (type) {
         "notify" -> Safety.DIRECT
-        "open_app", "open_url", "navigate" -> Safety.SAFE_REVERSIBLE
+        "open_app", "open_url", "navigate", "spotify" -> Safety.SAFE_REVERSIBLE
+        "whatsapp" -> if (payload.optBoolean("autoSend", false)) Safety.IRREVERSIBLE else Safety.SAFE_REVERSIBLE
         else -> Safety.IRREVERSIBLE
     }
 
@@ -157,6 +163,15 @@ object Actions {
             "open_app" -> "open " + payload.optString("app")
             "open_url" -> "open a link"
             "navigate" -> "navigate " + payload.optString("target").replace("_", " ")
+            "spotify" -> {
+                val action = payload.optString("action")
+                if (action == "search") "play \"${payload.optString("query")}\" on Spotify"
+                else "Spotify: $action"
+            }
+            "whatsapp" -> {
+                val verb = if (payload.optBoolean("autoSend", false)) "send WhatsApp message" else "open WhatsApp draft"
+                "$verb to ${payload.optString("phone")}"
+            }
             "notify" -> "show a notification"
             else -> type
         }
@@ -168,6 +183,8 @@ object Actions {
                 "open_app" -> openApp(ctx, payload.optString("app"))
                 "open_url" -> openUrl(ctx, payload.optString("url"))
                 "navigate" -> MdaiAccessibilityService.navigate(payload.optString("target"))
+                "spotify" -> spotify(ctx, payload.optString("action"), payload.optString("query"))
+                "whatsapp" -> whatsapp(ctx, payload.optString("phone"), payload.optString("message"), payload.optBoolean("autoSend", false))
                 "notify" -> Notifier.show(ctx, payload.optString("title"), payload.optString("body"))
                 else -> Outcome(false, "Unknown command type")
             }
@@ -202,6 +219,59 @@ object Actions {
         val uri = Uri.parse(url)
         if (uri.scheme != "https" && uri.scheme != "http") return Outcome(false, "Only http and https links are allowed")
         return launch(ctx, Intent(Intent.ACTION_VIEW, uri))
+    }
+
+    private fun spotify(ctx: Context, action: String, query: String): Outcome {
+        val keyCode = when (action) {
+            "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "search" -> null
+            else -> return Outcome(false, "Unknown Spotify action")
+        }
+        if (keyCode != null) {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                ?: return Outcome(false, "Audio service unavailable")
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            return Outcome(true, "Sent media command: $action")
+        }
+        if (query.isBlank()) return Outcome(false, "Search query is empty")
+        val searchIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            setPackage("com.spotify.music")
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            putExtra(SearchManager.QUERY, query)
+        }
+        val first = launch(ctx, searchIntent)
+        if (first.ok) return Outcome(true, "Searching and playing \"$query\" in Spotify")
+        val fallback = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(query))).apply {
+            setPackage("com.spotify.music")
+        }
+        val second = launch(ctx, fallback)
+        return if (second.ok) Outcome(true, "Opened Spotify search for \"$query\"") else second
+    }
+
+    private fun whatsapp(ctx: Context, phone: String, message: String, autoSend: Boolean): Outcome {
+        val digits = phone.replace(Regex("[^0-9]"), "")
+        if (digits.length !in 7..15) return Outcome(false, "Invalid phone number (use 7-15 digits with country code)")
+        if (autoSend && MdaiAccessibilityService.instance == null) {
+            return Outcome(false, "Enable MD AI Accessibility in Settings to auto-send WhatsApp messages")
+        }
+        val uri = Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=" + Uri.encode(message))
+        val waIntent = Intent(Intent.ACTION_VIEW, uri)
+        val pkg = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull {
+            ctx.packageManager.getLaunchIntentForPackage(it) != null
+        }
+        if (pkg != null) waIntent.setPackage(pkg)
+        val opened = launch(ctx, waIntent)
+        if (!opened.ok) return opened
+        if (!autoSend) return Outcome(true, "Opened WhatsApp chat with pre-filled message")
+        return if (MdaiAccessibilityService.clickWhatsAppSend(pkg ?: "com.whatsapp")) {
+            Outcome(true, "Sent WhatsApp message")
+        } else {
+            Outcome(false, "Opened WhatsApp draft, but could not locate the Send button")
+        }
     }
 }
 
