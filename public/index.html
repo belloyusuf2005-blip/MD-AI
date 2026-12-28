@@ -19,6 +19,13 @@
 <body>
 <canvas id="stars" aria-hidden="true"></canvas>
 
+<section id="waking" class="login" hidden aria-live="polite">
+  <div class="orb small" aria-hidden="true"></div>
+  <h1>Waking up MD AI</h1>
+  <p class="note" id="wakingMsg" style="max-width:34ch;text-align:center;margin-top:8px">Render's free server sleeps when idle. The first load usually takes 20–50 seconds.</p>
+  <button type="button" id="wakingRetry" class="alt" style="margin-top:14px" hidden>Try again</button>
+</section>
+
 <section id="login" class="login" hidden>
   <div class="orb small" aria-hidden="true"></div>
   <h1>MD AI</h1>
@@ -73,8 +80,9 @@
     <p style="margin:6px 0 0;font:600 13px var(--display);letter-spacing:.06em;color:var(--dim)">PHONE CONFIRMATION RULES</p>
     <p class="note">Automatic with Android Accessibility On: opening approved apps, opening links, navigating (Back/Home/Recents), Spotify controls/search, WhatsApp pre-filled drafts, and notifications. Always requires tapping a confirmation notification on your phone: WhatsApp auto-send and other irreversible actions. Configure Accessibility inside the MD AI Android app.</p>
     <p style="margin:6px 0 0;font:600 13px var(--display);letter-spacing:.06em;color:var(--dim)">TOOLS &amp; ACCOUNT</p>
+    <p id="sessionsInfo" class="note">Checking active sessions...</p>
+    <button type="button" id="logoutOthers" class="alt" hidden>Log out other devices</button>
     <button type="button" id="install-md-ai" class="alt" hidden>Install MD AI on this device</button>
-    <a href="/architecture" class="alt" style="display:block;text-align:center;text-decoration:none;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:11px 14px;font:600 15px var(--display)">Architecture (Building Code)</a>
     <button type="button" id="logout" class="alt">Log out</button>
     <button type="button" id="closeSheet">Close</button>
   </div>

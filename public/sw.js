@@ -2,7 +2,7 @@
    Caches ONLY static assets and the offline page. It never caches API calls,
    login/auth routes, uploads, or any page, so private data is not stored on the device
    by this file. Bump VERSION whenever you change this file or the precached files. */
-const VERSION = 'md-ai-v2';
+const VERSION = 'md-ai-v3';
 const STATIC_CACHE = VERSION + '-static';
 const PRECACHE = [
   '/offline.html',
@@ -12,7 +12,7 @@ const PRECACHE = [
   '/pwa.js'
 ];
 // Paths the worker must never touch. Add your own private routes here.
-const NEVER = ['/api/', '/auth', '/login', '/logout', '/ws', '/uploads/', '/architecture'];
+const NEVER = ['/api/', '/auth', '/login', '/logout', '/ws', '/uploads/'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

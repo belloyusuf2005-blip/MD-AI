@@ -1,7 +1,7 @@
 {
   "name": "md-ai",
-  "version": "0.3.0",
-  "description": "MD AI - personal AI assistant. Phase 2: persistent memory.",
+  "version": "1.0.0",
+  "description": "MD AI - cloud-based personal AI assistant on Render + Neon Postgres.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

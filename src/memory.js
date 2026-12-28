@@ -1,5 +1,6 @@
 // Persistent memory: saved in Postgres (Neon) when DATABASE_URL is set.
 const config = require("./config");
+const { makeQuery } = require("./db");
 
 const CATEGORIES = ["note", "preference", "instruction", "project", "workflow", "fact"];
 const MAX_TEXT = 500, MAX_ITEMS = 1000, PROMPT_ITEMS = 40, PROMPT_CHARS = 3000;
@@ -36,30 +37,11 @@ function buildContext(rows) {
     : "";
 }
 
-// ---- Postgres store (the only part that talks SQL) ----
-function createPgStore(url) {
-  let pool = null, ready = null;
-  function getPool() {
-    if (pool) return pool;
-    let Pool; try { ({ Pool } = require("pg")); } catch { throw new Error("The 'pg' library is missing. Check that package.json lists it and redeploy."); }
-    pool = new Pool({ connectionString: url, ssl: /sslmode=/.test(url) ? undefined : { rejectUnauthorized: true }, max: 3, idleTimeoutMillis: 10000, connectionTimeoutMillis: 20000 });
-    pool.on("error", (e) => console.error("Database idle error:", e.message)); // Neon closes idle connections
-    return pool;
-  }
-  async function run(sql, params, retried) {
-    try { return (await getPool().query(sql, params)).rows; }
-    catch (err) {
-      const isSql = /^[0-9A-Z]{5}$/.test(err.code || "");
-      if (!isSql && !retried) return run(sql, params, true); // first query after Neon wakes can fail once
-      console.error("Database error:", err.message);
-      throw Object.assign(new Error("Could not reach the memory database. Try again in a moment."), { status: 503 });
-    }
-  }
-  async function q(sql, params) {
-    if (!ready) ready = run("CREATE TABLE IF NOT EXISTS memories (id BIGSERIAL PRIMARY KEY, text TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'note', created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())", []).catch((e) => { ready = null; throw e; });
-    await ready;
-    return run(sql, params);
-  }
+// ---- Postgres store (uses shared pool from db.js) ----
+function createPgStore() {
+  const q = makeQuery([
+    "CREATE TABLE IF NOT EXISTS memories (id BIGSERIAL PRIMARY KEY, text TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'note', created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+  ]);
   const cols = "id, text, category, created_at, updated_at";
   return {
     list: (search) => q(`SELECT ${cols} FROM memories WHERE ($1::text = '' OR text ILIKE '%' || $1::text || '%') ORDER BY updated_at DESC LIMIT 200`, [String(search || "").replace(/[\\%_]/g, "\\$&")]),
@@ -72,7 +54,7 @@ function createPgStore(url) {
 }
 
 let store = null;
-function getStore() { if (!store && config.databaseUrl) store = createPgStore(config.databaseUrl); return store; }
+function getStore() { if (!store && config.databaseUrl) store = createPgStore(); return store; }
 function setStore(s) { store = s; } // used by tests
 
 module.exports = { CATEGORIES, MAX_ITEMS, looksSecret, parseRemember, validate, buildContext, getStore, setStore, enabled: () => Boolean(getStore()) };

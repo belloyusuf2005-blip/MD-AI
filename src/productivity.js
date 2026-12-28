@@ -1,5 +1,6 @@
 // Tasks and notes, saved in the same Postgres database as memory.
 const config = require("./config");
+const { makeQuery } = require("./db");
 const { looksSecret } = require("./memory");
 const { sendJson, readJson } = require("./http");
 
@@ -41,32 +42,12 @@ function cleanNote(b, partial) {
   return { fields: f };
 }
 
-// ---- Postgres store ----
-function createPgStore(url) {
-  let pool = null, ready = null;
-  function getPool() {
-    if (pool) return pool;
-    let Pool; try { ({ Pool } = require("pg")); } catch { throw new Error("The 'pg' library is missing. Check that package.json lists it and redeploy."); }
-    pool = new Pool({ connectionString: url, ssl: /sslmode=/.test(url) ? undefined : { rejectUnauthorized: true }, max: 3, idleTimeoutMillis: 10000, connectionTimeoutMillis: 20000 });
-    pool.on("error", (e) => console.error("Database idle error:", e.message));
-    return pool;
-  }
-  async function run(sql, params, retried) {
-    try { return (await getPool().query(sql, params)).rows; }
-    catch (err) {
-      if (!/^[0-9A-Z]{5}$/.test(err.code || "") && !retried) return run(sql, params, true);
-      console.error("Database error:", err.message);
-      throw Object.assign(new Error("Could not reach the database. Try again in a moment."), { status: 503 });
-    }
-  }
-  async function q(sql, params) {
-    if (!ready) ready = (async () => {
-      await run("CREATE TABLE IF NOT EXISTS tasks (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, priority TEXT NOT NULL DEFAULT 'normal', due_date DATE, status TEXT NOT NULL DEFAULT 'open', created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), completed_at TIMESTAMPTZ)", []);
-      await run("CREATE TABLE IF NOT EXISTS notes (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())", []);
-    })().catch((e) => { ready = null; throw e; });
-    await ready;
-    return run(sql, params);
-  }
+// ---- Postgres store (uses shared pool from db.js) ----
+function createPgStore() {
+  const q = makeQuery([
+    "CREATE TABLE IF NOT EXISTS tasks (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, priority TEXT NOT NULL DEFAULT 'normal', due_date DATE, status TEXT NOT NULL DEFAULT 'open', created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), completed_at TIMESTAMPTZ)",
+    "CREATE TABLE IF NOT EXISTS notes (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+  ]);
   const tcols = "id, title, priority, due_date::text AS due_date, status, created_at, updated_at, completed_at";
   const ncols = "id, title, body, created_at, updated_at";
   const order = "ORDER BY (status = 'done'), due_date NULLS LAST, CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, id DESC";
@@ -97,7 +78,7 @@ function createPgStore(url) {
   };
 }
 let store = null;
-function getStore() { if (!store && config.databaseUrl) store = createPgStore(config.databaseUrl); return store; }
+function getStore() { if (!store && config.databaseUrl) store = createPgStore(); return store; }
 function setStore(s) { store = s; } // used by tests
 
 // ---- Chat commands: "add task: ..." and "note: ..." (saved by the server, not guessed by the AI) ----

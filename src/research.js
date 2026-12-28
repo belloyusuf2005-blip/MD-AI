@@ -1,4 +1,4 @@
-// Web research with numbered citations, reusing the citation pattern from architecture/ask.cjs.
+// Web research with numbered citations.
 // Requires an optional search API key on the server (TAVILY_API_KEY or BRAVE_SEARCH_API_KEY).
 const config = require("./config");
 const { getProvider } = require("./providers");

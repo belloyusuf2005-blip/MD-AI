@@ -1,10 +1,13 @@
-// Shared Postgres access for the device features (retries once when Neon wakes up).
+// Shared Postgres access for all MD AI features (single pool, retries once when Neon wakes up).
 const config = require("./config");
 let pool = null;
+let poolUrl = "";
 function getPool() {
-  if (pool) return pool;
-  let Pool; try { ({ Pool } = require("pg")); } catch { throw new Error("The 'pg' library is missing. Check that package.json lists it and redeploy."); }
   const url = config.databaseUrl;
+  if (pool && poolUrl === url) return pool;
+  if (pool && poolUrl !== url) { try { pool.end(); } catch {} pool = null; }
+  let Pool; try { ({ Pool } = require("pg")); } catch { throw new Error("The 'pg' library is missing. Check that package.json lists it and redeploy."); }
+  poolUrl = url;
   pool = new Pool({ connectionString: url, ssl: /sslmode=/.test(url) ? undefined : { rejectUnauthorized: true }, max: 3, idleTimeoutMillis: 10000, connectionTimeoutMillis: 20000 });
   pool.on("error", (e) => console.error("Database idle error:", e.message));
   return pool;

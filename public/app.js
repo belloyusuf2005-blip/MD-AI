@@ -25,7 +25,12 @@ function savePrefs() { try { localStorage.setItem("mdai_prefs", JSON.stringify(p
 })();
 
 function setState(s) { orb.dataset.state = s; $("state").textContent = LABELS[s]; }
-function show(view) { $("login").hidden = view !== "login"; $("app").hidden = view !== "app"; if (view === "login") $("pw").focus(); }
+function show(view) {
+  if ($("waking")) $("waking").hidden = view !== "waking";
+  $("login").hidden = view !== "login";
+  $("app").hidden = view !== "app";
+  if (view === "login") $("pw").focus();
+}
 function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 140) + "px"; }
 
 async function api(path, options) {
@@ -36,28 +41,72 @@ async function api(path, options) {
   return data;
 }
 
-async function loadStatus() {
+async function loadSessions() {
+  const info = $("sessionsInfo"), btn = $("logoutOthers");
+  if (!info || !btn) return;
+  try {
+    const data = await api("/api/sessions");
+    if (!data.persistent) {
+      info.textContent = "Multi-device session control needs DATABASE_URL (Neon Postgres).";
+      btn.hidden = true;
+      return;
+    }
+    const others = (data.sessions || []).filter((s) => !s.current);
+    info.textContent = others.length
+      ? `Active sessions: ${data.sessions.length} (${others.length} other device${others.length === 1 ? "" : "s"}).`
+      : "Active sessions: only this device.";
+    btn.hidden = others.length === 0;
+  } catch {
+    info.textContent = "Could not load active sessions.";
+    btn.hidden = true;
+  }
+}
+
+async function loadStatus(isInitial) {
   const chip = $("status");
+  let wakeTimer = null;
+  if (isInitial) {
+    wakeTimer = setTimeout(() => {
+      if ($("wakingRetry")) $("wakingRetry").hidden = true;
+      show("waking");
+    }, 1500);
+  }
   try {
     const s = await api("/api/status");
+    clearTimeout(wakeTimer);
     const { provider } = s;
+    const fb = Array.isArray(s.fallbacks) && s.fallbacks.length ? ` • fallback: ${s.fallbacks.join(", ")}` : "";
     chip.textContent = provider.configured ? `${provider.name} key set` : `${provider.name} key missing`;
     chip.className = "chip " + (provider.configured ? "ok" : "bad");
     const box = $("sysStatus");
     if (box) {
       const lines = [
-        `AI provider: ${provider.name} (${provider.model || "default"}) — ${provider.configured ? "key set" : "key missing"}`,
-        `Database (memory/tasks/devices/automations): ${s.memory && s.memory.enabled ? "connected" : "needs DATABASE_URL"}`,
+        `AI provider: ${provider.name} (${provider.model || "default"}) — ${provider.configured ? "key set" : "key missing"}${fb}`,
+        `Database (memory/tasks/devices/sessions): ${s.memory && s.memory.enabled ? "connected" : "needs DATABASE_URL"}`,
         `Web research: ${s.research && s.research.enabled ? s.research.provider + " ready" : "add TAVILY_API_KEY or BRAVE_SEARCH_API_KEY"}`,
-        `Architecture (NBC): ${s.architecture && s.architecture.enabled ? "ready" : (s.architecture && s.architecture.error ? "data file needs replacement" : "unavailable")}`,
+        `Note: scheduled tasks, briefings & background sync don't run while Render sleeps.`,
       ];
       box.textContent = lines.join("\n");
     }
-    show("app"); input.focus();
+    show("app");
+    if (isInitial) input.focus();
   } catch (e) {
-    if (e.message !== "Please log in.") { chip.textContent = "Server unreachable"; chip.className = "chip bad"; show("app"); }
+    clearTimeout(wakeTimer);
+    if (e.message === "Please log in.") return;
+    if (isInitial && $("waking")) {
+      $("wakingMsg").textContent = "Could not reach the server yet. It may still be waking up.";
+      if ($("wakingRetry")) $("wakingRetry").hidden = false;
+      show("waking");
+    } else {
+      chip.textContent = "Server unreachable"; chip.className = "chip bad"; show("app");
+    }
   }
 }
+if ($("wakingRetry")) $("wakingRetry").addEventListener("click", () => {
+  $("wakingMsg").textContent = "Render's free server sleeps when idle. The first load usually takes 20–50 seconds.";
+  $("wakingRetry").hidden = true;
+  loadStatus(true);
+});
 
 $("loginForm").addEventListener("submit", async (e) => {
   e.preventDefault(); $("loginErr").textContent = "";
@@ -179,15 +228,68 @@ async function ask(text) {
   const myAsk = ++askToken;
   history.push({ role: "user", text }); add("user", text); setState("thinking"); send.disabled = true;
   try {
-    const { reply } = await api("/api/chat", { method: "POST", body: JSON.stringify({ messages: history, clientTime: new Date().toString() }) });
-    if (myAsk !== askToken) { history.push({ role: "assistant", text: reply }); return; }
-    const spoken = speak(reply);
-    await typeOut(add("ai", ""), reply);
-    const finished = await spoken;
-    history.push({ role: "assistant", text: reply });
-    if (myAsk !== askToken) return;
-    setState("idle");
-    if (finished && prefs.auto && SR && !document.hidden) { resume = true; send.disabled = false; startListening(); }
+    const r = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream, application/json" },
+      body: JSON.stringify({ messages: history, clientTime: new Date().toString(), stream: true }),
+    });
+    if (r.status === 401) { show("login"); throw new Error("Please log in."); }
+    const ct = r.headers.get("content-type") || "";
+    let reply = "";
+    if (ct.includes("text/event-stream") && r.body) {
+      const el = add("ai", "");
+      setState("speaking");
+      const reader = r.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "", eventName = "message";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (myAsk !== askToken) { reader.cancel().catch(() => {}); break; }
+        buf += dec.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf("\n")) !== -1) {
+          const line = buf.slice(0, idx).replace(/\r$/, "");
+          buf = buf.slice(idx + 1);
+          if (line.startsWith("event:")) { eventName = line.slice(6).trim(); continue; }
+          if (!line.startsWith("data:")) continue;
+          const raw = line.slice(5).trim();
+          if (!raw) continue;
+          let payload = {}; try { payload = JSON.parse(raw); } catch { continue; }
+          if (eventName === "delta" && payload.text) {
+            reply += payload.text; el.textContent = reply; log.scrollTop = log.scrollHeight;
+          } else if (eventName === "done") {
+            if (payload.reply) reply = payload.reply;
+            el.textContent = reply;
+            if (payload.fallbackUsed && payload.provider) {
+              el.title = `Answered by fallback provider: ${payload.provider} (${payload.model || ""})`;
+            }
+          } else if (eventName === "error") {
+            throw new Error(payload.error || "Streaming error.");
+          }
+          eventName = "message";
+        }
+      }
+      if (!reply) throw new Error("The AI returned an empty answer. Try rephrasing.");
+      if (myAsk !== askToken) { history.push({ role: "assistant", text: reply }); return; }
+      const finished = await speak(reply);
+      history.push({ role: "assistant", text: reply });
+      if (myAsk !== askToken) return;
+      setState("idle");
+      if (finished && prefs.auto && SR && !document.hidden) { resume = true; send.disabled = false; startListening(); }
+    } else {
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || "Request failed.");
+      reply = data.reply;
+      if (myAsk !== askToken) { history.push({ role: "assistant", text: reply }); return; }
+      const spoken = speak(reply);
+      await typeOut(add("ai", ""), reply);
+      const finished = await spoken;
+      history.push({ role: "assistant", text: reply });
+      if (myAsk !== askToken) return;
+      setState("idle");
+      if (finished && prefs.auto && SR && !document.hidden) { resume = true; send.disabled = false; startListening(); }
+    }
   } catch (err) {
     history.pop();
     if (myAsk === askToken) {
@@ -230,7 +332,14 @@ $("optAuto").addEventListener("change", (e) => { prefs.auto = e.target.checked; 
 $("optVoice").addEventListener("change", (e) => { prefs.voice = e.target.value; savePrefs(); });
 $("optRate").addEventListener("input", (e) => { prefs.rate = Number(e.target.value); $("rateVal").textContent = prefs.rate + "x"; savePrefs(); });
 $("testVoice").addEventListener("click", () => { const was = prefs.speak; prefs.speak = true; speak("Hello. This is how I will sound.").then(() => { prefs.speak = was; }); });
-$("gear").addEventListener("click", () => { $("sheet").hidden = false; loadStatus(); });
+$("gear").addEventListener("click", () => { $("sheet").hidden = false; loadStatus(false); loadSessions(); });
+if ($("logoutOthers")) $("logoutOthers").addEventListener("click", async () => {
+  try {
+    const out = await api("/api/sessions/revoke-others", { method: "POST" });
+    $("sessionsInfo").textContent = `Logged out ${out.revoked || 0} other device${out.revoked === 1 ? "" : "s"}.`;
+    $("logoutOthers").hidden = true;
+  } catch (e) { $("sessionsInfo").textContent = e.message; }
+});
 $("closeSheet").addEventListener("click", () => { stopSpeaking(); $("sheet").hidden = true; });
 
-loadStatus();
+loadStatus(true);

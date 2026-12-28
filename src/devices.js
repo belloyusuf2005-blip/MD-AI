@@ -15,11 +15,16 @@ const pairLimit = createLimiter(5, 60000), pollLimit = createLimiter(40, 60000),
 
 // ---------- pure logic ----------
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no look-alike characters
-const codes = new Map(); // pairing code -> expiry time (kept in memory; codes live 5 minutes)
+const codes = new Map(); // in-memory fallback when DATABASE_URL is not configured
+function makeCode() {
+  let code = "";
+  for (let i = 0; i < 8; i++) code += ALPHABET[crypto.randomInt(ALPHABET.length)];
+  return code;
+}
 function newPairCode() {
   const now = Date.now();
   for (const [c, exp] of codes) if (exp < now) codes.delete(c);
-  let code = ""; for (let i = 0; i < 8; i++) code += ALPHABET[crypto.randomInt(ALPHABET.length)];
+  const code = makeCode();
   codes.set(code, now + CODE_TTL_MS);
   return { code, expiresInSeconds: CODE_TTL_MS / 1000 };
 }
@@ -29,6 +34,18 @@ function useCode(raw) { // single use
   if (!exp) return false;
   codes.delete(code);
   return exp >= Date.now();
+}
+async function createPairCode(s) {
+  if (!s || !s.codeAdd) return newPairCode();
+  const code = makeCode();
+  await s.codeAdd(hashToken(code), Math.round(CODE_TTL_MS / 1000));
+  return { code, expiresInSeconds: CODE_TTL_MS / 1000 };
+}
+async function consumePairCode(s, raw) {
+  if (!s || !s.codeConsume) return useCode(raw);
+  const code = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!code) return false;
+  return s.codeConsume(hashToken(code));
 }
 const hashToken = (t) => crypto.createHash("sha256").update(t).digest("hex");
 const newToken = () => "mdai_" + crypto.randomBytes(32).toString("base64url");
@@ -77,10 +94,16 @@ function createPgStore() {
     "CREATE TABLE IF NOT EXISTS devices (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL DEFAULT 'android', capabilities TEXT NOT NULL DEFAULT '', token_hash TEXT NOT NULL UNIQUE, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_seen TIMESTAMPTZ, revoked_at TIMESTAMPTZ)",
     "CREATE TABLE IF NOT EXISTS commands (id BIGSERIAL PRIMARY KEY, device_id BIGINT NOT NULL, type TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'pending', result TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), expires_at TIMESTAMPTZ NOT NULL, delivered_at TIMESTAMPTZ, completed_at TIMESTAMPTZ)",
     "CREATE INDEX IF NOT EXISTS commands_device_status ON commands (device_id, status)",
+    "CREATE TABLE IF NOT EXISTS pair_codes (code_hash TEXT PRIMARY KEY, expires_at TIMESTAMPTZ NOT NULL)",
   ]);
   const dcols = "id, name, platform, capabilities, created_at, EXTRACT(EPOCH FROM (now() - last_seen))::int AS seen_ago";
   const ccols = "id, device_id, type, payload, status, result, created_at, expires_at";
   return {
+    codeAdd: async (hash, ttlSec) => {
+      await q("DELETE FROM pair_codes WHERE expires_at < now()", []);
+      await q("INSERT INTO pair_codes (code_hash, expires_at) VALUES ($1::text, now() + ($2::int * interval '1 second'))", [hash, ttlSec]);
+    },
+    codeConsume: async (hash) => (await q("DELETE FROM pair_codes WHERE code_hash = $1::text AND expires_at > now() RETURNING code_hash", [hash])).length > 0,
     deviceAdd: async (d) => (await q(`INSERT INTO devices (name, platform, capabilities, token_hash, last_seen) VALUES ($1::text, $2::text, $3::text, $4::text, now()) RETURNING ${dcols}`, [d.name, d.platform, d.capabilities, d.tokenHash]))[0],
     deviceByToken: async (h) => (await q(`SELECT ${dcols} FROM devices WHERE token_hash = $1::text AND revoked_at IS NULL`, [h]))[0] || null,
     deviceTouch: (id) => q("UPDATE devices SET last_seen = now() WHERE id = $1::bigint", [id]),
@@ -113,7 +136,7 @@ async function handleOwner(req, res, pathname) {
   if (!s) return req.method === "GET" ? sendJson(res, 200, { enabled: false, devices: [] }) : sendJson(res, 503, { error: NO_DB });
   try {
     if (pathname === "/api/devices" && req.method === "GET") { await s.cmdExpire(); return sendJson(res, 200, { enabled: true, devices: (await s.deviceList()).map(publicDevice) }); }
-    if (pathname === "/api/devices/pair-code" && req.method === "POST") return sendJson(res, 200, newPairCode());
+    if (pathname === "/api/devices/pair-code" && req.method === "POST") return sendJson(res, 200, await createPairCode(s));
     const m = /^\/api\/devices\/(\d{1,15})(\/commands)?$/.exec(pathname);
     if (!m) return sendJson(res, 404, { error: "Unknown endpoint." });
     const id = m[1];
@@ -149,7 +172,7 @@ async function handleDevice(req, res, pathname) {
     if (pathname === "/api/device/pair" && req.method === "POST") {
       if (!pairLimit(clientIp(req))) return sendJson(res, 429, { error: "Too many attempts. Wait a minute." });
       const b = await readJson(req);
-      if (!useCode(b.code)) return sendJson(res, 400, { error: "That code is wrong or expired. Make a new one in the Devices screen." });
+      if (!(await consumePairCode(s, b.code))) return sendJson(res, 400, { error: "That code is wrong or expired. Make a new one in the Devices screen." });
       const name = String(b.name || "Android phone").trim().slice(0, 40) || "Android phone";
       const caps = (Array.isArray(b.capabilities) ? b.capabilities : []).filter((c) => CAPABILITIES.includes(c));
       const token = newToken();

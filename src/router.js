@@ -4,7 +4,7 @@ const config = require("./config");
 const auth = require("./auth");
 const { sendJson, readJson, clientIp } = require("./http");
 const { createLimiter } = require("./ratelimit");
-const { getProvider } = require("./providers");
+const { getProvider, chatWithFallback, streamWithFallback, providerSummary } = require("./providers");
 const memory = require("./memory");
 const productivity = require("./productivity");
 const devices = require("./devices");
@@ -12,20 +12,6 @@ const research = require("./research");
 const files = require("./files");
 const automations = require("./automations");
 const icons = require("./icons");
-const ARCH_HTML = path.join(__dirname, "..", "architecture", "public", "index.html");
-const archLimit = createLimiter(20, 60000);
-let archState = null;
-function loadArch() {
-  if (archState) return archState;
-  try {
-    const mod = require("../architecture/ask.cjs");
-    archState = { ask: mod.ask, error: null };
-  } catch (err) {
-    archState = { ask: null, error: "Architecture data (architecture/data/nbc-chunks.json) is damaged or truncated. Replace it with the complete JSON file." };
-    console.warn("Architecture module disabled:", err.message);
-  }
-  return archState;
-}
 
 const PUBLIC = path.join(__dirname, "..", "public");
 const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json; charset=utf-8", ".json": "application/json; charset=utf-8", ".jpg": "image/jpeg", ".webp": "image/webp", ".woff2": "font/woff2" };
@@ -45,6 +31,10 @@ function systemPrompt(clientTime, memoryContext) {
 }
 const MAX_MESSAGES = 20, MAX_CHARS = 4000;
 
+function sseEvent(res, event, data) {
+  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
 function serveStatic(req, res, pathname) {
   if (pathname.startsWith("/icons/")) { // app icons are drawn in code (src/icons.js)
     const img = icons.get(pathname.slice(7));
@@ -58,7 +48,7 @@ function serveStatic(req, res, pathname) {
   fs.readFile(file, (err, buf) => {
     if (err) return sendJson(res, 404, { error: "Not found." });
     const headers = { "Content-Type": MIME[path.extname(file)] || "application/octet-stream", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY" };
-    if (rel === "/sw.js" || rel === "/manifest.webmanifest" || rel === "/offline.html") headers["Cache-Control"] = "no-cache"; // updates reach installed apps quickly
+    if (rel === "/sw.js" || rel === "/manifest.webmanifest" || rel === "/offline.html") headers["Cache-Control"] = "no-cache";
     res.writeHead(200, headers);
     res.end(buf);
   });
@@ -111,27 +101,43 @@ async function handle(req, res) {
     if (!loginLimit(clientIp(req))) return sendJson(res, 429, { error: "Too many attempts. Wait a minute and try again." });
     const body = await readJson(req);
     if (typeof body.password !== "string" || !auth.passwordMatches(body.password)) return sendJson(res, 401, { error: "Wrong password." });
-    return sendJson(res, 200, { ok: true }, { "Set-Cookie": auth.loginCookie(req) });
+    const cookie = await auth.createLoginCookie(req);
+    return sendJson(res, 200, { ok: true }, { "Set-Cookie": cookie });
   }
 
-  if (route === "POST /api/logout") return sendJson(res, 200, { ok: true }, { "Set-Cookie": auth.logoutCookie(req) });
+  if (route === "POST /api/logout") {
+    const cookie = await auth.revokeCurrentSession(req);
+    return sendJson(res, 200, { ok: true }, { "Set-Cookie": cookie });
+  }
 
   if (pathname.startsWith("/api/device/")) return devices.handleDevice(req, res, pathname);
 
   if (pathname.startsWith("/api/")) {
-    if (!auth.isAuthenticated(req)) return sendJson(res, 401, { error: "Please log in." });
+    const session = await auth.verifyRequest(req);
+    if (!session) return sendJson(res, 401, { error: "Please log in." });
 
     if (route === "GET /api/status") {
       let provider = { name: config.provider, configured: false, model: "" };
       try { const p = getProvider(); provider = { name: p.name, configured: p.configured(), model: p.model() }; } catch {}
-      const arch = loadArch();
+      const fallbacks = providerSummary().filter((p) => !p.primary && p.configured).map((p) => p.name);
       return sendJson(res, 200, {
         ok: true,
         provider,
+        fallbacks,
+        providers: providerSummary(),
         memory: { enabled: memory.enabled() },
         research: { enabled: research.enabled(), provider: research.searchProvider() },
-        architecture: { enabled: Boolean(arch.ask), error: arch.error },
+        sessions: { persistent: Boolean(session.persistent) },
       });
+    }
+
+    if (route === "GET /api/sessions") {
+      return sendJson(res, 200, await auth.listSessions(session.sidHash));
+    }
+
+    if (route === "POST /api/sessions/revoke-others") {
+      const out = await auth.revokeOtherSessions(session.sidHash);
+      return sendJson(res, out.ok ? 200 : 503, out);
     }
 
     if (pathname === "/api/memories" || pathname.startsWith("/api/memories/")) return handleMemories(req, res, pathname);
@@ -140,24 +146,11 @@ async function handle(req, res) {
     if (/^\/api\/automations(\/|$)/.test(pathname)) return automations.handle(req, res, pathname);
     if (pathname === "/api/research") return research.handle(req, res);
     if (pathname === "/api/files/analyze") return files.handle(req, res);
-    if (pathname === "/api/architecture/ask") {
-      if (req.method !== "POST") return sendJson(res, 405, { error: "Method not allowed." });
-      if (!archLimit(clientIp(req))) return sendJson(res, 429, { error: "Too many questions. Wait a minute." });
-      try {
-        const arch = loadArch();
-        if (!arch.ask) return sendJson(res, 503, { error: arch.error });
-        const body = await readJson(req, 10 * 1024);
-        const q = String(body.question || "").trim().slice(0, 500);
-        if (q.length < 3) return sendJson(res, 400, { error: "Please type a question." });
-        return sendJson(res, 200, await arch.ask(q));
-      } catch (err) {
-        return sendJson(res, err.status || 500, { error: err.message });
-      }
-    }
 
     if (route === "POST /api/chat") {
       if (!chatLimit(clientIp(req))) return sendJson(res, 429, { error: "Too many requests. Wait a minute and try again." });
       const body = await readJson(req);
+      const wantStream = body.stream === true || String(req.headers.accept || "").includes("text/event-stream");
       const messages = (Array.isArray(body.messages) ? body.messages : [])
         .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.text === "string" && m.text.trim())
         .slice(-MAX_MESSAGES)
@@ -187,13 +180,36 @@ async function handle(req, res) {
       }
       const cmd = await devices.chatCommand(last) || await research.chatCommand(last);
       if (cmd) return sendJson(res, cmd.status, cmd.body);
+
+      let memoryContext = "";
+      const store = memory.getStore();
+      if (store) { try { memoryContext = memory.buildContext(await store.recent(40)); } catch (e) { console.error("Memory lookup failed:", e.message); } }
+      const clientTime = String(body.clientTime || "").replace(/[^\x20-\x7E]/g, "").slice(0, 80);
+      const system = systemPrompt(clientTime, [memoryContext, await productivity.buildContext()].filter(Boolean).join("\n\n"));
+
+      if (wantStream) {
+        res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-store", Connection: "keep-alive", "X-Accel-Buffering": "no" });
+        const ac = new AbortController();
+        req.on("close", () => ac.abort());
+        try {
+          const out = await streamWithFallback({
+            system,
+            messages,
+            signal: ac.signal,
+            onDelta: (text) => { if (!res.writableEnded) sseEvent(res, "delta", { text }); },
+          });
+          if (!res.writableEnded) sseEvent(res, "done", out);
+        } catch (err) {
+          if (!res.writableEnded) sseEvent(res, "error", { error: err.message });
+        } finally {
+          if (!res.writableEnded) res.end();
+        }
+        return;
+      }
+
       try {
-        let memoryContext = "";
-        const store = memory.getStore();
-        if (store) { try { memoryContext = memory.buildContext(await store.recent(40)); } catch (e) { console.error("Memory lookup failed:", e.message); } }
-        const clientTime = String(body.clientTime || "").replace(/[^\x20-\x7E]/g, "").slice(0, 80);
-        const reply = await getProvider().chat({ system: systemPrompt(clientTime, [memoryContext, await productivity.buildContext()].filter(Boolean).join("\n\n")), messages });
-        return sendJson(res, 200, { reply });
+        const out = await chatWithFallback({ system, messages });
+        return sendJson(res, 200, out);
       } catch (err) {
         return sendJson(res, err.status || 500, { error: err.message });
       }
@@ -202,17 +218,6 @@ async function handle(req, res) {
   }
 
   if (req.method !== "GET") return sendJson(res, 405, { error: "Method not allowed." });
-  if (pathname === "/architecture") {
-    if (!auth.isAuthenticated(req)) {
-      res.writeHead(302, { Location: "/", "Cache-Control": "no-store" });
-      return res.end();
-    }
-    return fs.readFile(ARCH_HTML, (err, buf) => {
-      if (err) return sendJson(res, 404, { error: "Architecture page not found." });
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY" });
-      res.end(buf);
-    });
-  }
   let decoded; try { decoded = decodeURIComponent(pathname); } catch { return sendJson(res, 400, { error: "Bad request." }); }
   return serveStatic(req, res, decoded);
 }

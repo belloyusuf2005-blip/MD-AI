@@ -1,21 +1,35 @@
 # MD AI
 
-A personal AI assistant, built step by step from an Android phone.
+A cloud-based personal AI assistant built to run on **Render (free tier) + Neon Postgres (free tier)** and be edited from an Android phone with Termux. Works from any phone or PC browser even when Termux is off.
 
-**Status:** Stages 1–10 implemented locally (Android companion, Accessibility Service, Spotify/WhatsApp intents, voice improvements, research with citations, file intelligence, Architecture route mounting, automations, device dashboard polish, and Settings).
+**Current status:** Phase 1 complete locally (Building Code feature removed, shared Postgres pool, DB-backed sessions with "log out other devices", persistent pairing codes, Gemini + optional Groq/OpenRouter fallback, SSE streaming replies, and waking-up screen). Next up: **Phase 7** (futuristic cyan 3D neural network command centre preview).
 
-## Environment variables (host Secrets)
+## Environment variables (Render Environment tab)
 
-- `OWNER_PASSWORD`: login password (required)
-- `SESSION_SECRET`: random string of 32+ characters (required)
-- `GEMINI_API_KEY`: Gemini API key from https://aistudio.google.com/apikey (required for chat, file analysis, research summaries, and Architecture Q&A)
-- `GEMINI_MODEL`: optional, default `gemini-3.5-flash-lite`
-- `DATABASE_URL`: optional Postgres URL (enables memory, tasks, notes, paired devices, and automations)
-- `TAVILY_API_KEY` or `BRAVE_SEARCH_API_KEY`: optional web search key (enables `research: ...` and `/api/research`)
+**Required:**
+- `OWNER_PASSWORD` — your login password
+- `SESSION_SECRET` — random string of 32+ characters
+- `GEMINI_API_KEY` — from https://aistudio.google.com/apikey
+- `GEMINI_MODEL` — optional, default `gemini-3.5-flash-lite`
 
-## Known limits
+**Optional (all free-tier compatible):**
+- `AI_PROVIDER` — primary provider (`gemini`, `groq`, or `openrouter`; default `gemini`)
+- `FALLBACK_PROVIDER` — `groq`, `openrouter`, `groq,openrouter`, or `none` (blank auto-uses any other configured key)
+- `GROQ_API_KEY` / `GROQ_MODEL` — optional fallback (default `llama-3.3-70b-versatile`)
+- `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` — optional fallback (default `meta-llama/llama-3.3-70b-instruct:free`)
+- `DATABASE_URL` — Neon Postgres connection string (enables memory, tasks, notes, devices, persistent pairing codes, automations, and "log out other devices")
+- `TAVILY_API_KEY` or `BRAVE_SEARCH_API_KEY` — optional web research keys
 
-- Live testing on the Android phone and Render deployment is required after pushing and building the APK via GitHub Actions.
-- `architecture/data/nbc-chunks.json` is currently truncated in the repo and must be replaced with the full JSON file for Building Code Q&A to answer queries (the server stays healthy and returns HTTP 503 for `/api/architecture/ask` until replaced).
-- Rate limits reset when the server restarts.
-- Pairing codes live in memory for 5 minutes.
+Never put real keys or passwords in frontend code or Git.
+
+## On-demand limits (free tier)
+
+Render's free tier sleeps when idle (no keep-alive pings are used). The first request after sleep can take **20–50 seconds** while the waking-up screen shows. While sleeping, scheduled briefings, background email/calendar sync, timers, and instant background device actions do **not** run.
+
+## Local & security notes
+
+- Single shared Postgres pool (`max: 3`) in `src/db.js`.
+- Login is rate limited (5 attempts/minute) with `HttpOnly; SameSite=Strict` cookies (`Secure` over HTTPS).
+- When `DATABASE_URL` is set, session IDs and device pairing codes are stored as SHA-256 hashes in Postgres.
+- Rate limits reset when Render sleeps/restarts; chat history currently lives in the browser tab only.
+- Existing Android companion APK builds run via GitHub Actions (`.github/workflows/android.yml`).
