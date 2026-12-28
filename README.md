@@ -15,8 +15,8 @@ A cloud-based personal AI assistant built to run on **Render (free tier) + Neon 
 **Optional (all free-tier compatible):**
 - `AI_PROVIDER` — primary provider (`gemini`, `groq`, or `openrouter`; default `gemini`)
 - `FALLBACK_PROVIDER` — `groq`, `openrouter`, `groq,openrouter`, or `none` (blank auto-uses any other configured key)
-- `GROQ_API_KEY` / `GROQ_MODEL` — optional fallback (default `llama-3.3-70b-versatile`)
-- `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` — optional fallback (default `meta-llama/llama-3.3-70b-instruct:free`)
+- `GROQ_API_KEY` / `GROQ_MODEL` — optional fallback (default `openai/gpt-oss-120b`)
+- `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` — optional fallback (default `openrouter/free`, auto-picks an available free model; note OpenRouter's free tier is capped at 20 req/min and 50 req/day without lifetime credits)
 - `DATABASE_URL` — Neon Postgres connection string (enables memory, tasks, notes, devices, persistent pairing codes, automations, and "log out other devices")
 - `TAVILY_API_KEY` or `BRAVE_SEARCH_API_KEY` — optional web research keys
 
